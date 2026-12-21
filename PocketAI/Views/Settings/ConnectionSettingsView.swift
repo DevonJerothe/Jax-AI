@@ -98,6 +98,18 @@ struct ConnectionSettingsView: View {
         )
     }
 
+    private var requestTimeoutBinding: Binding<Double> {
+        Binding(
+            get: { Double(connectionManager.connectionSettings.activeRequestTimeout) },
+            set: { connectionManager.updateActiveRequestTimeout(Int($0)) }
+        )
+    }
+
+    private var requestTimeoutRange: ClosedRange<Double> {
+        let range = ConnectionSettingsModel.requestTimeoutRange
+        return Double(range.lowerBound)...Double(range.upperBound)
+    }
+
     private var selectedModelLabel: String {
         let selectedModelID = selectedModelBinding.wrappedValue
         return serviceContainer.availableModels.first { $0.id == selectedModelID }?.name
@@ -149,6 +161,21 @@ struct ConnectionSettingsView: View {
                         step: 60,
                         displayValue: "\(Int(responseLengthBinding.wrappedValue))"
                     )
+
+                    VStack(alignment: .leading, spacing: 8) {
+                        ThemedSliderRow(
+                            title: "Request Timeout",
+                            value: requestTimeoutBinding,
+                            range: requestTimeoutRange,
+                            step: 30,
+                            displayValue: "\(Int(requestTimeoutBinding.wrappedValue))s"
+                        )
+                        Text(
+                            "How long to wait for the provider to send data, including the first token. Increase this for local backends that process long prompts slowly."
+                        )
+                        .font(.caption)
+                        .foregroundStyle(appTheme.secondaryText.color)
+                    }
                 }
 
                 connectionSpecificSections()

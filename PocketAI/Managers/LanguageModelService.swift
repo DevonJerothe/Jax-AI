@@ -21,6 +21,11 @@ final class LanguageModelService {
     var availableOpenAIModels: [OpenAIModel] = []
     var maxContextLength: Int = 26000
 
+    /// Session for API requests. Its request timeout tracks the connection's configured
+    /// timeout so a long prompt-processing phase isn't cut off by the session default.
+    @ObservationIgnored private var requestSession: URLSession?
+    @ObservationIgnored private var requestSessionTimeout: TimeInterval?
+
     init(initialConnectionSettings: ConnectionSettingsModel) {
         var normalizedSettings = initialConnectionSettings
         normalizedSettings.ensureNonEmptySequences()
@@ -29,15 +34,38 @@ final class LanguageModelService {
         setupManagers()
     }
 
+    /// Returns a session whose per-request (idle) timeout matches `timeout`, reusing the
+    /// current one when unchanged. Replaced sessions finish in-flight tasks before invalidating.
+    private func session(forTimeout timeout: TimeInterval) -> URLSession {
+        if let requestSession, requestSessionTimeout == timeout {
+            return requestSession
+        }
+
+        let configuration = URLSessionConfiguration.default
+        configuration.timeoutIntervalForRequest = timeout
+        let session = URLSession(configuration: configuration)
+
+        requestSession?.finishTasksAndInvalidate()
+        requestSession = session
+        requestSessionTimeout = timeout
+        return session
+    }
+
     private func setupManagers() {
+        // Applies to generation (streaming and non-streaming) and is the longest gap allowed
+        // without data, which includes the wait for the first token.
+        let timeout = TimeInterval(runtimeConnectionSettings.activeRequestTimeout)
+        let urlSession = session(forTimeout: timeout)
+
         if let host = runtimeConnectionSettings.activeHost,
             let port = runtimeConnectionSettings.activePort
         {
             self.koboldManager = .init(
                 forService: KoboldAPI(
-                    urlSession: URLSession.shared,
+                    urlSession: urlSession,
                     host: host,
-                    port: port
+                    port: port,
+                    timeoutInterval: timeout
                 )
             )
         } else {
@@ -47,7 +75,8 @@ final class LanguageModelService {
         let openAISettings = runtimeConnectionSettings.openAISettings
         self.openAICustom = .init(
             forService: OpenAPI(
-                urlSession: URLSession.shared,
+                urlSession: urlSession,
+                timeoutInterval: timeout,
                 baseURL: openAISettings?.baseURL ?? "",
                 selectedModel: openAISettings?.selectedModel ?? "",
                 apiKey: openAISettings?.apiKey
@@ -56,7 +85,8 @@ final class LanguageModelService {
 
         self.openRouterManager = .init(
             forService: OpenRouterAPI(
-                urlSession: URLSession.shared,
+                urlSession: urlSession,
+                timeoutInterval: timeout,
                 selectedModel: runtimeConnectionSettings.openRouterSettings?.selectedModel,
                 apiKey: runtimeConnectionSettings.openRouterSettings?.apiKey
             )
@@ -483,6 +513,8 @@ final class LanguageModelService {
             || normalizedSettings.openAISettings?.selectedModel
                 != runtimeConnectionSettings.openAISettings?.selectedModel
             || normalizedSettings.connectionType != runtimeConnectionSettings.connectionType
+            || normalizedSettings.activeRequestTimeout
+                != runtimeConnectionSettings.activeRequestTimeout
 
         self.runtimeConnectionSettings = normalizedSettings
         contextBuilder?.syncSettigns(normalizedSettings)

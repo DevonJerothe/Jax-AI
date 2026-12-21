@@ -107,6 +107,12 @@ final class ConnectionStatusManager {
         updateSettings(updatedSettings)
     }
 
+    func updateActiveRequestTimeout(_ value: Int?) {
+        var updatedSettings = connectionSettings
+        updatedSettings.updateActiveRequestTimeout(value)
+        updateSettings(updatedSettings)
+    }
+
     func updateActiveAPIKey(_ value: String?) {
         var updatedSettings = connectionSettings
         updatedSettings.updateActiveAPIKey(value)

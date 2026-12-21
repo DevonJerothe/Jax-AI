@@ -47,6 +47,31 @@ struct PocketAITests {
         #expect(settings.forceThinkingEnabled == false)
     }
 
+    @Test func requestTimeoutDefaultsForSettingsSavedBeforeTheOptionExisted() throws {
+        let json = #"{"connectionType":"KoboldAPI","koboldCPPSettings":{"host":"127.0.0.1","port":5001}}"#
+        let settings = try JSONDecoder().decode(ConnectionSettingsModel.self, from: Data(json.utf8))
+
+        #expect(settings.activeRequestTimeout == ConnectionSettingsModel.defaultRequestTimeout)
+    }
+
+    @Test func requestTimeoutIsSavedPerConnectionAndClamped() {
+        var settings = ConnectionSettingsModel(connectionType: .KoboldAPI)
+        settings.updateActiveRequestTimeout(600)
+        #expect(settings.activeRequestTimeout == 600)
+
+        settings.connectionType = .OpenRouter
+        #expect(settings.activeRequestTimeout == ConnectionSettingsModel.defaultRequestTimeout)
+        settings.updateActiveRequestTimeout(5)
+        #expect(settings.activeRequestTimeout == ConnectionSettingsModel.requestTimeoutRange.lowerBound)
+
+        settings.connectionType = .OpenAI
+        settings.updateActiveRequestTimeout(10_000)
+        #expect(settings.activeRequestTimeout == ConnectionSettingsModel.requestTimeoutRange.upperBound)
+
+        settings.connectionType = .KoboldAPI
+        #expect(settings.activeRequestTimeout == 600)
+    }
+
     @Test func reasoningParserStripsReasoningOpenedByChatTemplate() {
         var parser = ReasoningStreamParser(stripsUnopenedReasoning: true)
 

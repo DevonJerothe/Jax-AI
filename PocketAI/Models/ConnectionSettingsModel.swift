@@ -62,6 +62,8 @@ public struct KoboldCPPSettings: Codable {
     var selectedModel: String?
     // Optional so settings saved before this option existed decode as text completion.
     var completionMode: KoboldCompletionMode?
+    // Seconds; optional so settings saved before this option existed use the default.
+    var requestTimeout: Int?
 
     init(
         host: String? = nil,
@@ -70,7 +72,8 @@ public struct KoboldCPPSettings: Codable {
         contextLength: Int? = nil,
         responseLength: Int? = nil,
         selectedModel: String? = nil,
-        completionMode: KoboldCompletionMode? = nil
+        completionMode: KoboldCompletionMode? = nil,
+        requestTimeout: Int? = nil
     ) {
         self.host = host
         self.port = port
@@ -79,6 +82,7 @@ public struct KoboldCPPSettings: Codable {
         self.responseLength = responseLength
         self.selectedModel = selectedModel
         self.completionMode = completionMode
+        self.requestTimeout = requestTimeout
     }
 }
 
@@ -88,19 +92,23 @@ public struct OpenRouterSettings: Codable {
     var responseLength: Int?
     var apiKey: String?
     var selectedModel: String?
+    // Seconds; optional so settings saved before this option existed use the default.
+    var requestTimeout: Int?
 
     init(
         maxContextLength: Int? = nil,
         contextLength: Int? = nil,
         responseLength: Int? = nil,
         apiKey: String? = nil,
-        selectedModel: String? = nil
+        selectedModel: String? = nil,
+        requestTimeout: Int? = nil
     ) {
         self.maxContextLength = maxContextLength
         self.contextLength = contextLength
         self.responseLength = responseLength
         self.apiKey = apiKey
         self.selectedModel = selectedModel
+        self.requestTimeout = requestTimeout
     }
 }
 
@@ -111,6 +119,8 @@ public struct OpenAISettings: Codable {
     var maxContextLength: Int?
     var contextLength: Int?
     var responseLength: Int?
+    // Seconds; optional so settings saved before this option existed use the default.
+    var requestTimeout: Int?
 
     init(
         baseURL: String? = nil,
@@ -118,7 +128,8 @@ public struct OpenAISettings: Codable {
         apiKey: String? = nil,
         maxContextLength: Int? = nil,
         contextLength: Int? = nil,
-        responseLength: Int? = nil
+        responseLength: Int? = nil,
+        requestTimeout: Int? = nil
     ) {
         self.baseURL = baseURL
         self.selectedModel = selectedModel
@@ -126,6 +137,7 @@ public struct OpenAISettings: Codable {
         self.maxContextLength = maxContextLength
         self.contextLength = contextLength
         self.responseLength = responseLength
+        self.requestTimeout = requestTimeout
     }
 }
 
@@ -407,6 +419,25 @@ public struct ConnectionSettingsModel: Codable {
         }
     }
 
+    /// Seconds a generation request may go without receiving data (including the wait
+    /// for the first token while a backend processes the prompt) before it times out.
+    var activeRequestTimeout: Int {
+        let value: Int?
+        switch connectionType {
+        case .KoboldAPI:
+            value = koboldCPPSettings?.requestTimeout
+        case .OpenRouter:
+            value = openRouterSettings?.requestTimeout
+        case .OpenAI:
+            value = openAISettings?.requestTimeout
+        }
+        return Self.clampedRequestTimeout(value ?? Self.defaultRequestTimeout)
+    }
+
+    static func clampedRequestTimeout(_ value: Int) -> Int {
+        min(max(value, requestTimeoutRange.lowerBound), requestTimeoutRange.upperBound)
+    }
+
     var activeAPIKey: String? {
         switch connectionType {
         case .KoboldAPI:
@@ -498,6 +529,24 @@ public struct ConnectionSettingsModel: Codable {
         }
     }
 
+    mutating func updateActiveRequestTimeout(_ value: Int?) {
+        let clamped = value.map(Self.clampedRequestTimeout)
+        switch connectionType {
+        case .KoboldAPI:
+            var settings = koboldCPPSettings ?? Self.defaultKoboldCPPSettings
+            settings.requestTimeout = clamped
+            koboldCPPSettings = settings
+        case .OpenRouter:
+            var settings = openRouterSettings ?? Self.defaultOpenRouterSettings
+            settings.requestTimeout = clamped
+            openRouterSettings = settings
+        case .OpenAI:
+            var settings = openAISettings ?? Self.defaultOpenAISettings
+            settings.requestTimeout = clamped
+            openAISettings = settings
+        }
+    }
+
     mutating func updateActiveAPIKey(_ value: String?) {
         switch connectionType {
         case .KoboldAPI:
@@ -532,6 +581,11 @@ public struct ConnectionSettingsModel: Codable {
 }
 
 extension ConnectionSettingsModel {
+    /// Generation request timeout in seconds. Local backends (e.g. KoboldCpp) can spend
+    /// minutes processing a long prompt before the first token, so the default is generous.
+    static let defaultRequestTimeout = 120
+    static let requestTimeoutRange = 30...900
+
     static let defaultUserStopSequence = "\nUser:"
     static let defaultBotStopSequence = "\nAssistant:"
     static let defaultSystemStopSequence = "\nSystem:"
