@@ -275,7 +275,7 @@ final class LanguageModelService {
 
             streamResponse = openAICustom.streamMessage(builder: promptBuilder)
         }
-        Task(priority: .medium) {
+        let forwardingTask = Task(priority: .medium) {
             defer { continuation.finish() }
 
             for await response in streamResponse {
@@ -283,6 +283,10 @@ final class LanguageModelService {
                 case .success(let modelResponse):
                     continuation.yield(modelResponse)
                 case .failure(let error):
+                    // A user-initiated stop is not an error; just end the stream.
+                    if Task.isCancelled || Self.isCancellation(error) {
+                        return
+                    }
                     let displayError = AppLLMErrorDisplay.from(
                         error,
                         provider: currentLLMProvider
@@ -296,6 +300,13 @@ final class LanguageModelService {
                     continuation.yield(errorResponse)
                     return
                 }
+            }
+        }
+        // When the consumer stops listening (e.g. the user taps Stop), stop forwarding
+        // so the SDK stream is terminated and its network request can be cancelled.
+        continuation.onTermination = { termination in
+            if case .cancelled = termination {
+                forwardingTask.cancel()
             }
         }
         return stream
@@ -531,6 +542,39 @@ final class LanguageModelService {
             runtimeConnectionSettings.systemStopSequence,
         ]
         .filter { $0.isEmpty == false }
+    }
+
+    /// Asks the backend to stop generating. Client-side cancellation (cancelling the
+    /// consuming task) closes the connection for every provider; KoboldCPP keeps
+    /// generating server-side unless it is explicitly aborted.
+    func abortGeneration() async {
+        guard runtimeConnectionSettings.connectionType == .KoboldAPI,
+            let host = runtimeConnectionSettings.activeHost,
+            let port = runtimeConnectionSettings.activePort,
+            let url = URL(string: "http://\(host):\(port)/api/extra/abort")
+        else {
+            return
+        }
+
+        // TODO: Replace with `koboldManager?.abortGeneration()` once the app depends on a
+        // SwiftLLMSDK release that includes it (branch `jax39-stream-cancellation`).
+        var request = URLRequest(url: url, timeoutInterval: 10)
+        request.httpMethod = "POST"
+        request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        request.httpBody = Data("{}".utf8)
+
+        do {
+            _ = try await URLSession.shared.data(for: request)
+        } catch {
+            print("Failed to abort Kobold generation: \(error)")
+        }
+    }
+
+    static func isCancellation(_ error: APIError) -> Bool {
+        if case .llmError(let llmError) = error {
+            return llmError.category == .cancelled || llmError.source == .cancellation
+        }
+        return false
     }
 
     private var currentLLMProvider: LLMProvider {
