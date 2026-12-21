@@ -77,6 +77,13 @@ struct ConnectionSettingsView: View {
         )
     }
 
+    private var koboldCompletionModeBinding: Binding<KoboldCompletionMode> {
+        Binding(
+            get: { connectionManager.connectionSettings.koboldCompletionMode },
+            set: { connectionManager.updateKoboldCompletionMode($0) }
+        )
+    }
+
     private var contextLengthBinding: Binding<Double> {
         Binding(
             get: { Double(connectionManager.connectionSettings.activeContextLength ?? 4096) },
@@ -302,6 +309,25 @@ struct ConnectionSettingsView: View {
     @ViewBuilder
     private func koboldAPISettingsSections() -> some View {
         SettingsCard("KoboldAPI") {
+            VStack(alignment: .leading, spacing: 8) {
+                Text("Completion API")
+                    .foregroundColor(appTheme.primaryText.color)
+                Picker("Completion API", selection: koboldCompletionModeBinding) {
+                    ForEach(KoboldCompletionMode.allCases, id: \.self) { mode in
+                        Text(mode.title)
+                            .tag(mode)
+                    }
+                }
+                .pickerStyle(.segmented)
+                Text(
+                    koboldCompletionModeBinding.wrappedValue == .text
+                        ? "Builds the prompt using your User, Bot, and System sequences."
+                        : "Sends messages and uses the loaded model's chat template."
+                )
+                .font(.caption)
+                .foregroundStyle(appTheme.secondaryText.color)
+            }
+
             ThemedTextField(
                 title: "Host",
                 placeholder: "e.g., 127.0.0.1",

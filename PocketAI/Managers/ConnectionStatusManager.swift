@@ -83,6 +83,12 @@ final class ConnectionStatusManager {
         updateSettings(updatedSettings)
     }
 
+    func updateKoboldCompletionMode(_ value: KoboldCompletionMode) {
+        var updatedSettings = connectionSettings
+        updatedSettings.updateKoboldCompletionMode(value)
+        updateSettings(updatedSettings)
+    }
+
     func updateActiveContextLength(_ value: Int?) {
         var updatedSettings = connectionSettings
         updatedSettings.updateActiveContextLength(value)

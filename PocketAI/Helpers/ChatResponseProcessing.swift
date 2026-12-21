@@ -51,16 +51,23 @@ struct ReasoningStreamParser {
     }
 
     private let startsInsideReasoning: Bool
+    private let stripsUnopenedReasoning: Bool
     private let thinkingStartSequence: String
     private let thinkingStopSequence: String
     private var state: State
 
+    /// - Parameter stripsUnopenedReasoning: Treats text before a closing think tag as
+    ///   reasoning even when no opening tag was streamed. Chat templates for some
+    ///   reasoning models open the tag in the generation prompt, so the model only
+    ///   emits the closing tag.
     init(
         startsInsideReasoning: Bool = false,
+        stripsUnopenedReasoning: Bool = false,
         thinkingStartSequence: String = ConnectionSettingsModel.defaultThinkingStartSequence,
         thinkingStopSequence: String = ConnectionSettingsModel.defaultThinkingStopSequence
     ) {
         self.startsInsideReasoning = startsInsideReasoning
+        self.stripsUnopenedReasoning = stripsUnopenedReasoning
         self.thinkingStartSequence = thinkingStartSequence
         self.thinkingStopSequence = thinkingStopSequence
         self.state = startsInsideReasoning ? .insideReasoning : .notStarted
@@ -107,7 +114,7 @@ struct ReasoningStreamParser {
             return ReasoningParseResult(visibleText: "", shouldShowThinking: true)
 
         case .visibleAnswer:
-            if startsInsideReasoning,
+            if startsInsideReasoning || stripsUnopenedReasoning,
                 hasOpeningThinkTag(atStartOf: rawText) == false,
                 let visibleText = textAfterClosingThinkTag(in: rawText) {
                 return ReasoningParseResult(
@@ -135,9 +142,21 @@ struct ReasoningStreamParser {
 
     static func visibleText(
         from rawText: String,
+        stripsUnopenedReasoning: Bool = false,
         thinkingStartSequence: String = ConnectionSettingsModel.defaultThinkingStartSequence,
         thinkingStopSequence: String = ConnectionSettingsModel.defaultThinkingStopSequence
     ) -> String {
+        if stripsUnopenedReasoning,
+            hasOpeningThinkTag(atStartOf: rawText, thinkingStartSequence: thinkingStartSequence)
+                == false,
+            let visibleText = textAfterClosingThinkTag(
+                in: rawText,
+                thinkingStopSequence: thinkingStopSequence
+            )
+        {
+            return visibleText
+        }
+
         if hasOpeningThinkTag(atStartOf: rawText, thinkingStartSequence: thinkingStartSequence) {
             if let visibleText = textAfterClosingThinkTag(
                 in: rawText,

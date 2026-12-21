@@ -53,33 +53,37 @@ final class ContextManager {
             await buildMessageBlocks(continued: continued)
         }
 
-        switch connectionType {
-        case .KoboldAPI:
-            return .textCompletion(
-                textCompletionBuilder.render(
-                    memoryBlocks: contextBlocks.filter { $0.target == .memory },
-                    promptBlocks: contextBlocks.filter { $0.target == .prompt },
-                    settings: settings,
-                    continued: continued,
-                    forceThinking: forceThinking,
-                    tokenizer: tokenizer
-                )
-            )
-        case .OpenRouter, .OpenAI:
+        if settings.usesChatCompletion {
             // ChatCompletion APIs surface reasoning via a dedicated field controlled by
-            // `reasoningEffort` on the request builder, not via inline think tags. The
-            // `forceThinking` setting (and its instruct text) is a TextCompletion-only
-            // concept and must not influence ChatCompletion context handling.
+            // `reasoningEffort` on the request builder, or as inline think tags parsed
+            // from the response. The `forceThinking` setting (and its instruct text) is
+            // a TextCompletion-only concept and must not influence ChatCompletion context.
+            // KoboldCPP runs local models with small context windows and strict chat
+            // templates, so its messages are budgeted and use a single system prompt.
+            let isKobold = connectionType == .KoboldAPI
             return .chatCompletion(
                 chatCompletionBuilder.render(
                     memoryBlocks: contextBlocks.filter { $0.target == .memory },
                     promptBlocks: contextBlocks.filter { $0.target == .prompt },
                     settings: settings,
                     continued: continued,
+                    enforceContextBudget: isKobold,
+                    mergeLeadingSystemMessages: isKobold,
                     tokenizer: tokenizer
                 )
             )
         }
+
+        return .textCompletion(
+            textCompletionBuilder.render(
+                memoryBlocks: contextBlocks.filter { $0.target == .memory },
+                promptBlocks: contextBlocks.filter { $0.target == .prompt },
+                settings: settings,
+                continued: continued,
+                forceThinking: forceThinking,
+                tokenizer: tokenizer
+            )
+        )
     }
 
     private func loadContextFromChat() async {

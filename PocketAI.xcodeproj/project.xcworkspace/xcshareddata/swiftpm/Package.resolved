@@ -85,8 +85,8 @@
       "kind" : "remoteSourceControl",
       "location" : "https://github.com/DevonJerothe/SwiftLLMSDK",
       "state" : {
-        "revision" : "71152bfb64a269cf2565117e8e6fa5a3a68e5cde",
-        "version" : "1.5.0"
+        "revision" : "9eb91dac1a19fee07c4edabc0f57ff47b06c96a8",
+        "version" : "1.6.0"
       }
     },
     {
@@ -95,7 +95,7 @@
       "location" : "https://github.com/DevonJerothe/SwiftStreamingMarkdown.git",
       "state" : {
         "branch" : "main",
-        "revision" : "d65d11bcd6269e4103320f5749519ef5781cc8af"
+        "revision" : "fd548ce3c514e197d153ed9373da2bf14f58e273"
       }
     }
   ],

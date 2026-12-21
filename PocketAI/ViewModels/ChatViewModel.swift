@@ -362,6 +362,8 @@ final class ChatViewModel {
         let settings = connectionManager.connectionSettings
         let sanitizedResponse = ReasoningStreamParser.visibleText(
             from: responseText,
+            stripsUnopenedReasoning: settings.connectionType == .KoboldAPI
+                && settings.usesChatCompletion,
             thinkingStartSequence: settings.thinkingStartSequence,
             thinkingStopSequence: settings.thinkingStopSequence
         )
@@ -406,16 +408,20 @@ final class ChatViewModel {
                 originalText: originalText,
                 continuationSeparator: " "
             )
+            let settings = connectionManager.connectionSettings
+            let isKoboldChatCompletion =
+                settings.connectionType == .KoboldAPI && settings.usesChatCompletion
             var reasoningParser = ReasoningStreamParser(
-                startsInsideReasoning: connectionManager.connectionSettings.forceThinking,
-                thinkingStartSequence: connectionManager.connectionSettings.thinkingStartSequence,
-                thinkingStopSequence: connectionManager.connectionSettings.thinkingStopSequence
+                startsInsideReasoning: settings.forceThinkingEnabled,
+                stripsUnopenedReasoning: isKoboldChatCompletion,
+                thinkingStartSequence: settings.thinkingStartSequence,
+                thinkingStopSequence: settings.thinkingStopSequence
             )
-            // KoboldAPI (text completion) embeds reasoning inline via think tags, so we
-            // parse them out of the streamed text. OpenRouter/OpenAI-compatible APIs
-            // surface reasoning as a dedicated field with an `isThinking` flag instead.
-            let connectionType = ServiceContainer.shared.selectedConnectionType
-            let useReasoningParser = connectionType == .KoboldAPI
+            // KoboldAPI embeds reasoning inline via think tags in both text and chat
+            // completion, so we parse them out of the streamed text. KoboldCPP chat
+            // completion may also stream a dedicated reasoning field, which `isThinking`
+            // reports. OpenRouter/OpenAI-compatible APIs only use the dedicated field.
+            let useReasoningParser = settings.connectionType == .KoboldAPI
             let stream = await languageModelService.sendStreamedMessage(
                 chatModel: chat,
                 userPersona: userPersona,
@@ -428,10 +434,17 @@ final class ChatViewModel {
                 let isFinal = response.streaming == false || response.error != nil
                 let parsedResponse: ReasoningParseResult
                 if useReasoningParser {
-                    parsedResponse =
-                        excludeThinking
+                    // Reasoning-field deltas arrive with no content yet; parsing empty
+                    // text would mark the answer as started before a think tag can arrive.
+                    let inlineResponse =
+                        excludeThinking && (rawResponse.isEmpty == false || isFinal)
                         ? reasoningParser.parse(rawResponse, isFinal: isFinal)
                         : ReasoningParseResult(visibleText: rawResponse, shouldShowThinking: false)
+                    parsedResponse = ReasoningParseResult(
+                        visibleText: inlineResponse.visibleText,
+                        shouldShowThinking: inlineResponse.shouldShowThinking
+                            || (isKoboldChatCompletion && response.isThinking && isFinal == false)
+                    )
                 } else {
                     parsedResponse = ReasoningParseResult(
                         visibleText: rawResponse,
