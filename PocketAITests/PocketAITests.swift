@@ -26,6 +26,49 @@ struct PocketAITests {
         #expect("\nUser:\t".encodeEscapedSequence() == "\\nUser:\\t")
     }
 
+    @Test func koboldSettingsSavedBeforeCompletionModeDecodeAsTextCompletion() throws {
+        let json = #"{"connectionType":"KoboldAPI","koboldCPPSettings":{"host":"127.0.0.1","port":5001}}"#
+        let settings = try JSONDecoder().decode(ConnectionSettingsModel.self, from: Data(json.utf8))
+
+        #expect(settings.koboldCompletionMode == .text)
+        #expect(settings.usesChatCompletion == false)
+    }
+
+    @Test func koboldChatCompletionDisablesForceThinking() {
+        var settings = ConnectionSettingsModel(connectionType: .KoboldAPI, forceThinking: true)
+        #expect(settings.forceThinkingEnabled)
+
+        settings.updateKoboldCompletionMode(.chat)
+        #expect(settings.usesChatCompletion)
+        #expect(settings.forceThinkingEnabled == false)
+
+        settings.connectionType = .OpenRouter
+        #expect(settings.usesChatCompletion)
+        #expect(settings.forceThinkingEnabled == false)
+    }
+
+    @Test func reasoningParserStripsReasoningOpenedByChatTemplate() {
+        var parser = ReasoningStreamParser(stripsUnopenedReasoning: true)
+
+        _ = parser.parse("Planning the reply", isFinal: false)
+        let result = parser.parse("Planning the reply</think>\nHello there.", isFinal: true)
+
+        #expect(result.visibleText == "Hello there.")
+        #expect(
+            ReasoningStreamParser.visibleText(
+                from: "Planning</think> Hello there.",
+                stripsUnopenedReasoning: true
+            ) == "Hello there."
+        )
+    }
+
+    @Test func reasoningParserKeepsUnopenedCloseTagByDefault() {
+        #expect(
+            ReasoningStreamParser.visibleText(from: "Hello</think> there.")
+                == "Hello</think> there."
+        )
+    }
+
 }
 
 struct InitialMessageGreetingTests {

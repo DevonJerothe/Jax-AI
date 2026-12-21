@@ -38,6 +38,21 @@ public struct TemplateModel: Codable, Equatable {
     var isEnabled: Bool
 }
 
+/// Which KoboldCPP endpoint generates responses. Text completion renders the raw
+/// prompt with the app's sequences; chat completion sends messages and lets
+/// KoboldCPP apply the loaded model's chat template.
+enum KoboldCompletionMode: String, Codable, CaseIterable {
+    case text
+    case chat
+
+    var title: String {
+        switch self {
+        case .text: "Text"
+        case .chat: "Chat"
+        }
+    }
+}
+
 public struct KoboldCPPSettings: Codable {
     var host: String?
     var port: Int?
@@ -45,6 +60,8 @@ public struct KoboldCPPSettings: Codable {
     var contextLength: Int?
     var responseLength: Int?
     var selectedModel: String?
+    // Optional so settings saved before this option existed decode as text completion.
+    var completionMode: KoboldCompletionMode?
 
     init(
         host: String? = nil,
@@ -52,7 +69,8 @@ public struct KoboldCPPSettings: Codable {
         maxContextLength: Int? = nil,
         contextLength: Int? = nil,
         responseLength: Int? = nil,
-        selectedModel: String? = nil
+        selectedModel: String? = nil,
+        completionMode: KoboldCompletionMode? = nil
     ) {
         self.host = host
         self.port = port
@@ -60,6 +78,7 @@ public struct KoboldCPPSettings: Codable {
         self.contextLength = contextLength
         self.responseLength = responseLength
         self.selectedModel = selectedModel
+        self.completionMode = completionMode
     }
 }
 
@@ -316,6 +335,27 @@ public struct ConnectionSettingsModel: Codable {
         self.ensureNonEmptySequences()
     }
 
+    var koboldCompletionMode: KoboldCompletionMode {
+        koboldCPPSettings?.completionMode ?? .text
+    }
+
+    /// True when requests are sent as chat messages rather than a raw text prompt.
+    /// Drives context rendering, stop sequence handling, and reasoning parsing.
+    var usesChatCompletion: Bool {
+        switch connectionType {
+        case .KoboldAPI:
+            koboldCompletionMode == .chat
+        case .OpenRouter, .OpenAI:
+            true
+        }
+    }
+
+    /// Force Thinking prefills the think tag into a raw prompt, so it only applies
+    /// to KoboldAPI text completion.
+    var forceThinkingEnabled: Bool {
+        connectionType == .KoboldAPI && usesChatCompletion == false && forceThinking
+    }
+
     var activeHost: String? {
         switch connectionType {
         case .KoboldAPI:
@@ -398,6 +438,12 @@ public struct ConnectionSettingsModel: Codable {
     mutating func updateActivePort(_ value: Int?) {
         var settings = koboldCPPSettings ?? Self.defaultKoboldCPPSettings
         settings.port = value
+        koboldCPPSettings = settings
+    }
+
+    mutating func updateKoboldCompletionMode(_ value: KoboldCompletionMode) {
+        var settings = koboldCPPSettings ?? Self.defaultKoboldCPPSettings
+        settings.completionMode = value
         koboldCPPSettings = settings
     }
 

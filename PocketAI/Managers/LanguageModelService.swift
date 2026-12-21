@@ -149,12 +149,9 @@ final class LanguageModelService {
         let contextBuilder = await contextManager(for: chatModel)
 
         let connectionType = runtimeConnectionSettings.connectionType
-        // `forceThinking` only applies to Text Completion (KoboldAPI). ChatCompletion
+        // `forceThinking` only applies to KoboldAPI Text Completion. ChatCompletion
         // APIs toggle reasoning via `reasoningEffort` on the request builder instead.
-        let forceThinking =
-            connectionType == .KoboldAPI
-            ? runtimeConnectionSettings.forceThinking
-            : false
+        let forceThinking = runtimeConnectionSettings.forceThinkingEnabled
         // For ChatCompletion, reasoning is enabled by passing `.medium` and disabled by
         // passing `.none`. `disableReasoning` is the user-facing toggle for these APIs.
         let reasoningEffort: OpenRouterReasoningEffort =
@@ -181,34 +178,23 @@ final class LanguageModelService {
                 break
             }
 
-            guard let contextPrompt = contextResult?.textCompletion else {
+            if let contextMessages = contextResult?.chatCompletion {
+                streamResponse = koboldManager.streamMessage(
+                    builder: koboldChatRequestBuilder(messages: contextMessages.messages)
+                )
+            } else if let contextPrompt = contextResult?.textCompletion {
+                streamResponse = koboldManager.streamMessage(
+                    builder: koboldTextRequestBuilder(
+                        prompt: contextPrompt.prompt,
+                        memory: contextPrompt.memory
+                    )
+                )
+            } else {
                 streamResponse = AsyncStream { continuation in
                     continuation.yield(.failure(.invalidService))
                     continuation.finish()
                 }
-                break
             }
-
-            let promptBuilder = KoboldRequestBuilder(
-                prompt: contextPrompt.prompt,
-                memory: contextPrompt.memory,
-                maxContextLength: runtimeConnectionSettings.activeContextLength ?? 4096,
-                maxLength: runtimeConnectionSettings.activeResponseLength ?? 240,
-                temperature: runtimeConnectionSettings.temperature,
-                tfs: runtimeConnectionSettings.tfs,
-                topA: runtimeConnectionSettings.topA,
-                topK: runtimeConnectionSettings.topK,
-                topP: runtimeConnectionSettings.topP,
-                minP: runtimeConnectionSettings.minP,
-                typical: Int(runtimeConnectionSettings.typicalP),
-                repetitionPenalty: runtimeConnectionSettings.repetitionPenalty,
-                repetitionRange: runtimeConnectionSettings.repetitionRange,
-                repetitionSlope: runtimeConnectionSettings.repetitionSlope,
-                stopSequence: stopSequences,
-                samplerOrder: runtimeConnectionSettings.samplerOrder
-            )
-
-            streamResponse = koboldManager.streamMessage(builder: promptBuilder)
         case .OpenRouter:
             guard let openRouterManager = openRouterManager else {
                 streamResponse = AsyncStream { continuation in
@@ -320,12 +306,9 @@ final class LanguageModelService {
         let contextBuilder = await contextManager(for: chatModel)
 
         let connectionType = runtimeConnectionSettings.connectionType
-        // `forceThinking` only applies to Text Completion (KoboldAPI). ChatCompletion
+        // `forceThinking` only applies to KoboldAPI Text Completion. ChatCompletion
         // APIs toggle reasoning via `reasoningEffort` on the request builder instead.
-        let forceThinking =
-            connectionType == .KoboldAPI
-            ? runtimeConnectionSettings.forceThinking
-            : false
+        let forceThinking = runtimeConnectionSettings.forceThinkingEnabled
         // For ChatCompletion, reasoning is enabled by passing `.medium` and disabled by
         // passing `.none`. `disableReasoning` is the user-facing toggle for these APIs.
         let reasoningEffort: OpenRouterReasoningEffort =
@@ -344,7 +327,18 @@ final class LanguageModelService {
         switch runtimeConnectionSettings.connectionType {
         case .KoboldAPI:
 
-            guard let contextPrompt = contextResult?.textCompletion else {
+            if let contextMessages = contextResult?.chatCompletion {
+                serviceResponse = await koboldManager?.sendMessage(
+                    builder: koboldChatRequestBuilder(messages: contextMessages.messages)
+                )
+            } else if let contextPrompt = contextResult?.textCompletion {
+                serviceResponse = await koboldManager?.sendMessage(
+                    builder: koboldTextRequestBuilder(
+                        prompt: contextPrompt.prompt,
+                        memory: contextPrompt.memory
+                    )
+                )
+            } else {
                 return ModelResponse(
                     role: "assistant",
                     disconnect: true, 
@@ -356,27 +350,6 @@ final class LanguageModelService {
                     )
                 )
             }
-
-            let promptBuilder = KoboldRequestBuilder(
-                prompt: contextPrompt.prompt,
-                memory: contextPrompt.memory,
-                maxContextLength: runtimeConnectionSettings.activeContextLength ?? 4096,
-                maxLength: runtimeConnectionSettings.activeResponseLength ?? 240,
-                temperature: runtimeConnectionSettings.temperature,
-                tfs: runtimeConnectionSettings.tfs,
-                topA: runtimeConnectionSettings.topA,
-                topK: runtimeConnectionSettings.topK,
-                topP: runtimeConnectionSettings.topP,
-                minP: runtimeConnectionSettings.minP,
-                typical: Int(runtimeConnectionSettings.typicalP),
-                repetitionPenalty: runtimeConnectionSettings.repetitionPenalty,
-                repetitionRange: runtimeConnectionSettings.repetitionRange,
-                repetitionSlope: runtimeConnectionSettings.repetitionSlope,
-                stopSequence: stopSequences,
-                samplerOrder: runtimeConnectionSettings.samplerOrder,
-            )
-
-            serviceResponse = await koboldManager?.sendMessage(builder: promptBuilder)
         case .OpenRouter:
             guard let contextMessages = contextResult?.chatCompletion else {
                 return ModelResponse(
@@ -517,6 +490,38 @@ final class LanguageModelService {
         if shouldRebuildManagers {
             setupManagers()
         }
+    }
+
+    /// Single source for Kobold sampler settings so text and chat completion
+    /// generate with identical samplers.
+    private func koboldTextRequestBuilder(prompt: String, memory: String?) -> KoboldRequestBuilder {
+        KoboldRequestBuilder(
+            prompt: prompt,
+            memory: memory,
+            maxContextLength: runtimeConnectionSettings.activeContextLength ?? 4096,
+            maxLength: runtimeConnectionSettings.activeResponseLength ?? 240,
+            temperature: runtimeConnectionSettings.temperature,
+            tfs: runtimeConnectionSettings.tfs,
+            topA: runtimeConnectionSettings.topA,
+            topK: runtimeConnectionSettings.topK,
+            topP: runtimeConnectionSettings.topP,
+            minP: runtimeConnectionSettings.minP,
+            typical: Int(runtimeConnectionSettings.typicalP),
+            repetitionPenalty: runtimeConnectionSettings.repetitionPenalty,
+            repetitionRange: runtimeConnectionSettings.repetitionRange,
+            repetitionSlope: runtimeConnectionSettings.repetitionSlope,
+            stopSequence: stopSequences,
+            samplerOrder: runtimeConnectionSettings.samplerOrder
+        )
+    }
+
+    /// Chat completion keeps the text-completion samplers. Memory is already part of
+    /// `messages` as system messages, so no prompt or memory is copied over.
+    private func koboldChatRequestBuilder(messages: [RequestBodyMessages]) -> KoboldChatRequestBuilder {
+        KoboldChatRequestBuilder(
+            messages: messages,
+            samplersFrom: koboldTextRequestBuilder(prompt: "", memory: nil)
+        )
     }
 
     private var stopSequences: [String] {
