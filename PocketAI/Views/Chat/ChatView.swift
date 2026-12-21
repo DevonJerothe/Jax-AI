@@ -20,6 +20,7 @@ struct ChatView: View {
     @State private var editScrollRequest = 0
     @State private var editScrollMessageID: UUID?
     @FocusState private var isInputFocused: Bool
+    @State private var inputEditorController = EnhancedTextEditorController()
 
     @State private var scrollViewHelper: UIScrollView?
     @State private var viewportHeight: CGFloat = 0
@@ -221,7 +222,8 @@ struct ChatView: View {
                         text: $textPrompt,
                         placeholder: "Send a Message",
                         maxHeight: 120,
-                        minHeight: 44
+                        minHeight: 44,
+                        controller: inputEditorController
                     )
                     .focused($isInputFocused)
                     .padding(.horizontal, 10)
@@ -244,6 +246,18 @@ struct ChatView: View {
                             navManager.showChatNoteView(chatID: viewModel.chatID)
                         } label: {
                             Label("Add Note", systemImage: "note.text.badge.plus")
+                        }
+
+                        if viewModel.showFormattingShortcuts {
+                            Section("Formatting") {
+                                ForEach(TextFormattingShortcut.allCases, id: \.self) { shortcut in
+                                    Button {
+                                        inputEditorController.apply(shortcut)
+                                    } label: {
+                                        Label(shortcut.title, systemImage: shortcut.systemImage)
+                                    }
+                                }
+                            }
                         }
                     } label: {
                         Image(systemName: "plus.circle.fill")
