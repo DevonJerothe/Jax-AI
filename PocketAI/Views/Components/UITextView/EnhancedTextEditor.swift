@@ -63,9 +63,19 @@ struct RepresentableTextView: UIViewRepresentable {
         // unless conflicts arise with other custom gestures.
         textView.addGestureRecognizer(swipeUpGesture)
 
+        if controller != nil {
+            // Start with the caret at the end, so a shortcut applied before the user
+            // places the cursor doesn't insert at the start of existing text.
+            textView.text = text
+            textView.selectedRange = NSRange(location: (text as NSString).length, length: 0)
+        }
         attachController(to: textView, coordinator: context.coordinator)
 
         return textView
+    }
+
+    static func dismantleUIView(_ uiView: UITextView, coordinator: Coordinator) {
+        coordinator.parent.controller?.detach(uiView)
     }
 
     private func attachController(to textView: UITextView, coordinator: Coordinator) {

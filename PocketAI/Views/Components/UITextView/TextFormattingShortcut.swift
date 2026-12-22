@@ -87,6 +87,9 @@ final class EnhancedTextEditorController {
     fileprivate(set) weak var textView: UITextView?
     fileprivate var syncText: ((UITextView) -> Void)?
 
+    /// Whether an editor using this controller is currently on screen.
+    var isAttached: Bool { textView != nil }
+
     init() {}
 
     /// Wraps the current selection (or inserts an empty pair at the caret), then
@@ -133,5 +136,12 @@ extension EnhancedTextEditorController {
     func attach(_ textView: UITextView, sync: @escaping (UITextView) -> Void) {
         self.textView = textView
         self.syncText = sync
+    }
+
+    /// Releases `textView` when its editor goes away. Ignored if another editor has since attached.
+    func detach(_ textView: UITextView) {
+        guard self.textView === textView else { return }
+        self.textView = nil
+        syncText = nil
     }
 }
