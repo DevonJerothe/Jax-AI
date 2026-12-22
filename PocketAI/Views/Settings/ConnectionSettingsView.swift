@@ -348,8 +348,8 @@ struct ConnectionSettingsView: View {
                 .pickerStyle(.segmented)
                 Text(
                     koboldCompletionModeBinding.wrappedValue == .text
-                        ? "Builds the prompt using your User, Bot, and System sequences."
-                        : "Sends messages and uses the loaded model's chat template."
+                        ? "Sends the chat as one prompt, formatted with your User, Bot, and System sequences."
+                        : "Sends the chat as separate messages, each labeled with its role."
                 )
                 .font(.caption)
                 .foregroundStyle(appTheme.secondaryText.color)
