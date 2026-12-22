@@ -60,9 +60,6 @@ final class ChatViewModel {
     var autoScrollSetting: Bool {
         connectionManager.connectionSettings.autoScrollChat
     }
-    var showFormattingShortcuts: Bool {
-        connectionManager.connectionSettings.showFormattingShortcuts
-    }
 
     var disableWhileEditing: Bool = false
 

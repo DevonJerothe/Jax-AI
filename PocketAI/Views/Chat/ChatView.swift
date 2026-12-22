@@ -248,14 +248,12 @@ struct ChatView: View {
                             Label("Add Note", systemImage: "note.text.badge.plus")
                         }
 
-                        if viewModel.showFormattingShortcuts {
-                            Section("Formatting") {
-                                ForEach(TextFormattingShortcut.allCases, id: \.self) { shortcut in
-                                    Button {
-                                        inputEditorController.apply(shortcut)
-                                    } label: {
-                                        Label(shortcut.title, systemImage: shortcut.systemImage)
-                                    }
+                        Section("Formatting") {
+                            ForEach(TextFormattingShortcut.allCases, id: \.self) { shortcut in
+                                Button {
+                                    inputEditorController.apply(shortcut)
+                                } label: {
+                                    Label(shortcut.title, systemImage: shortcut.systemImage)
                                 }
                             }
                         }

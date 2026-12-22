@@ -134,23 +134,6 @@ struct GeneralSettingsView: View {
 
                     Divider()
 
-                    Toggle(
-                        isOn: Binding(
-                            get: { connectionManager.connectionSettings.showFormattingShortcuts },
-                            set: { connectionManager.update(\.showFormattingShortcuts, to: $0) }
-                        )
-                    ) {
-                        VStack(alignment: .leading, spacing: 2) {
-                            Text("Formatting Shortcuts")
-                            Text("Show Dialogue (\"\") and Action (**) shortcuts in the chat + menu.")
-                                .font(.caption)
-                                .foregroundStyle(appTheme.secondaryText.color)
-                        }
-                    }
-                    .tint(appTheme.tintColor.color)
-
-                    Divider()
-
                     NavigationLink {
                         ThemeSettingsView()
                     } label: {

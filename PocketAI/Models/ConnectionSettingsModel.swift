@@ -167,7 +167,6 @@ public struct ConnectionSettingsModel: Codable {
     var locked: Bool = false
     var autoLock: Bool = false
     var autoConnect: Bool = false
-    var showFormattingShortcuts: Bool = true
     var currentTheme: AppTheme = AppTheme.defaultTheme
 
     init(
@@ -194,7 +193,6 @@ public struct ConnectionSettingsModel: Codable {
         locked: Bool = false,
         autoLock: Bool = false,
         autoConnect: Bool = false,
-        showFormattingShortcuts: Bool = true,
         userStopSequence: String = ConnectionSettingsModel.defaultUserStopSequence,
         botStopSequence: String = ConnectionSettingsModel.defaultBotStopSequence,
         systemStopSequence: String = ConnectionSettingsModel.defaultSystemStopSequence,
@@ -225,7 +223,6 @@ public struct ConnectionSettingsModel: Codable {
         self.locked = locked
         self.autoLock = autoLock
         self.autoConnect = autoConnect
-        self.showFormattingShortcuts = showFormattingShortcuts
         self.userStopSequence = userStopSequence
         self.botStopSequence = botStopSequence
         self.systemStopSequence = systemStopSequence
@@ -259,7 +256,6 @@ public struct ConnectionSettingsModel: Codable {
         case locked
         case autoLock
         case autoConnect
-        case showFormattingShortcuts
         case userStopSequence
         case botStopSequence
         case systemStopSequence
@@ -315,8 +311,6 @@ public struct ConnectionSettingsModel: Codable {
         self.locked = try container.decodeIfPresent(Bool.self, forKey: .locked) ?? false
         self.autoLock = try container.decodeIfPresent(Bool.self, forKey: .autoLock) ?? false
         self.autoConnect = try container.decodeIfPresent(Bool.self, forKey: .autoConnect) ?? false
-        self.showFormattingShortcuts =
-            try container.decodeIfPresent(Bool.self, forKey: .showFormattingShortcuts) ?? true
         self.userStopSequence =
             try container.decodeIfPresent(String.self, forKey: .userStopSequence)
             ?? defaults.userStopSequence
