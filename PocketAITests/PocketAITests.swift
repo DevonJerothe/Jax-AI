@@ -7,6 +7,7 @@
 
 import Foundation
 import Testing
+import UIKit
 @testable import PocketAI
 
 struct PocketAITests {
@@ -262,5 +263,108 @@ struct TextFormattingShortcutTests {
             to: "👋hi", selectedRange: NSRange(location: 2, length: 2))
         #expect(result.text == "👋\"hi\"")
         #expect(result.selectedRange == NSRange(location: 6, length: 0))
+    }
+}
+
+struct ChatMessageWindowTests {
+    private func visible(_ window: ChatMessageWindow, _ total: Int) -> [Int] {
+        Array(window.visible(in: Array(0..<total)))
+    }
+
+    private func openedWindow(_ total: Int) -> ChatMessageWindow {
+        var window = ChatMessageWindow()
+        window.messageCountChanged(to: total)
+        return window
+    }
+
+    @Test func opensOnNewestMessages() {
+        #expect(visible(openedWindow(400), 400) == Array(370..<400))
+        #expect(visible(openedWindow(3), 3) == [0, 1, 2])
+        #expect(visible(ChatMessageWindow(), 0).isEmpty)
+    }
+
+    @Test func newMessagesExtendTheWindow() {
+        var window = openedWindow(400)
+        window.messageCountChanged(to: 402)
+        #expect(visible(window, 402) == Array(370..<402))
+    }
+
+    @Test func olderMessagesLoadInBatchesUntilTheStart() {
+        var window = openedWindow(37)
+        window.showOlder(in: 37)
+        #expect(visible(window, 37) == Array(2..<37))
+        window.showOlder(in: 37)
+        #expect(visible(window, 37) == Array(0..<37))
+        window.showOlder(in: 37)
+        #expect(window.hiddenCount(in: 37) == 0)
+    }
+
+    @Test func deletingMessagesKeepsTheStartUntilFewAreLeft() {
+        var window = openedWindow(400)
+        window.messageCountChanged(to: 380)
+        #expect(visible(window, 380) == Array(370..<380))
+        window.messageCountChanged(to: 379)
+        #expect(visible(window, 379) == Array(349..<379))
+    }
+
+    @Test func clearedChatStaysVisibleAsItGrowsAgain() {
+        var window = openedWindow(400)
+        for total in 1...500 {
+            #expect(visible(window, total).last == total - 1)
+            window.messageCountChanged(to: total)
+        }
+        #expect(visible(window, 500) == Array(0..<500))
+    }
+
+    @Test func waitsForMessagesBeforeFixingTheStart() {
+        var window = openedWindow(0)
+        window.messageCountChanged(to: 400)
+        #expect(visible(window, 400).count == ChatMessageWindow.initialCount)
+    }
+}
+
+@MainActor
+struct ChatMarkdownStreamSourceTests {
+    @Test func finishDeliversTheLastSnapshotAndDropsOutdatedOnes() async {
+        let source = ChatMarkdownStreamSource(interval: .seconds(60))
+        for snapshot in ["a", "ab", "abc"] { source.yieldSnapshot(snapshot) }
+        source.finish()
+
+        var received: [String] = []
+        for await text in source.text { received.append(text) }
+        #expect(received == ["abc"])
+    }
+
+    @Test func pendingSnapshotArrivesWithoutAnotherToken() async {
+        let source = ChatMarkdownStreamSource(interval: .milliseconds(20))
+        var iterator = source.text.makeAsyncIterator()
+
+        source.yieldSnapshot("a")
+        #expect(await iterator.next() == "a")
+        source.yieldSnapshot("ab")
+        source.yieldSnapshot("abc")
+        #expect(await iterator.next() == "abc")
+    }
+}
+
+@MainActor
+struct ScrollPositionKeeperTests {
+    @Test func onlyRequestedGrowthMovesTheOffset() {
+        let scrollView = UIScrollView(frame: CGRect(x: 0, y: 0, width: 100, height: 100))
+        scrollView.contentSize = CGSize(width: 100, height: 1000)
+        scrollView.contentOffset.y = 200
+        let keeper = ScrollPositionKeeper()
+        keeper.attach(to: scrollView)
+
+        scrollView.contentSize.height = 1100
+        #expect(scrollView.contentOffset.y == 200)
+
+        keeper.keepPositionForNextGrowth()
+        scrollView.contentSize.height = 1400
+        #expect(scrollView.contentOffset.y == 500)
+        #expect(keeper.isWaitingForGrowth == false)
+
+        scrollView.contentSize.height = 1500
+        #expect(scrollView.contentOffset.y == 500)
     }
 }
