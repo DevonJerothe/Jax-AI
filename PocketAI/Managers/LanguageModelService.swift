@@ -21,6 +21,11 @@ final class LanguageModelService {
     var availableOpenAIModels: [OpenAIModel] = []
     var maxContextLength: Int = 26000
 
+    /// Session for API requests. Its request timeout tracks the connection's configured
+    /// timeout so a long prompt-processing phase isn't cut off by the session default.
+    @ObservationIgnored private var requestSession: URLSession?
+    @ObservationIgnored private var requestSessionTimeout: TimeInterval?
+
     init(initialConnectionSettings: ConnectionSettingsModel) {
         var normalizedSettings = initialConnectionSettings
         normalizedSettings.ensureNonEmptySequences()
@@ -29,15 +34,38 @@ final class LanguageModelService {
         setupManagers()
     }
 
+    /// Returns a session whose per-request (idle) timeout matches `timeout`, reusing the
+    /// current one when unchanged. Replaced sessions finish in-flight tasks before invalidating.
+    private func session(forTimeout timeout: TimeInterval) -> URLSession {
+        if let requestSession, requestSessionTimeout == timeout {
+            return requestSession
+        }
+
+        let configuration = URLSessionConfiguration.default
+        configuration.timeoutIntervalForRequest = timeout
+        let session = URLSession(configuration: configuration)
+
+        requestSession?.finishTasksAndInvalidate()
+        requestSession = session
+        requestSessionTimeout = timeout
+        return session
+    }
+
     private func setupManagers() {
+        // Applies to generation (streaming and non-streaming) and is the longest gap allowed
+        // without data, which includes the wait for the first token.
+        let timeout = TimeInterval(runtimeConnectionSettings.activeRequestTimeout)
+        let urlSession = session(forTimeout: timeout)
+
         if let host = runtimeConnectionSettings.activeHost,
             let port = runtimeConnectionSettings.activePort
         {
             self.koboldManager = .init(
                 forService: KoboldAPI(
-                    urlSession: URLSession.shared,
+                    urlSession: urlSession,
                     host: host,
-                    port: port
+                    port: port,
+                    timeoutInterval: timeout
                 )
             )
         } else {
@@ -47,7 +75,8 @@ final class LanguageModelService {
         let openAISettings = runtimeConnectionSettings.openAISettings
         self.openAICustom = .init(
             forService: OpenAPI(
-                urlSession: URLSession.shared,
+                urlSession: urlSession,
+                timeoutInterval: timeout,
                 baseURL: openAISettings?.baseURL ?? "",
                 selectedModel: openAISettings?.selectedModel ?? "",
                 apiKey: openAISettings?.apiKey
@@ -56,7 +85,8 @@ final class LanguageModelService {
 
         self.openRouterManager = .init(
             forService: OpenRouterAPI(
-                urlSession: URLSession.shared,
+                urlSession: urlSession,
+                timeoutInterval: timeout,
                 selectedModel: runtimeConnectionSettings.openRouterSettings?.selectedModel,
                 apiKey: runtimeConnectionSettings.openRouterSettings?.apiKey
             )
@@ -149,12 +179,9 @@ final class LanguageModelService {
         let contextBuilder = await contextManager(for: chatModel)
 
         let connectionType = runtimeConnectionSettings.connectionType
-        // `forceThinking` only applies to Text Completion (KoboldAPI). ChatCompletion
+        // `forceThinking` only applies to KoboldAPI Text Completion. ChatCompletion
         // APIs toggle reasoning via `reasoningEffort` on the request builder instead.
-        let forceThinking =
-            connectionType == .KoboldAPI
-            ? runtimeConnectionSettings.forceThinking
-            : false
+        let forceThinking = runtimeConnectionSettings.forceThinkingEnabled
         // For ChatCompletion, reasoning is enabled by passing `.medium` and disabled by
         // passing `.none`. `disableReasoning` is the user-facing toggle for these APIs.
         let reasoningEffort: OpenRouterReasoningEffort =
@@ -181,34 +208,23 @@ final class LanguageModelService {
                 break
             }
 
-            guard let contextPrompt = contextResult?.textCompletion else {
+            if let contextMessages = contextResult?.chatCompletion {
+                streamResponse = koboldManager.streamMessage(
+                    builder: koboldChatRequestBuilder(messages: contextMessages.messages)
+                )
+            } else if let contextPrompt = contextResult?.textCompletion {
+                streamResponse = koboldManager.streamMessage(
+                    builder: koboldTextRequestBuilder(
+                        prompt: contextPrompt.prompt,
+                        memory: contextPrompt.memory
+                    )
+                )
+            } else {
                 streamResponse = AsyncStream { continuation in
                     continuation.yield(.failure(.invalidService))
                     continuation.finish()
                 }
-                break
             }
-
-            let promptBuilder = KoboldRequestBuilder(
-                prompt: contextPrompt.prompt,
-                memory: contextPrompt.memory,
-                maxContextLength: runtimeConnectionSettings.activeContextLength ?? 4096,
-                maxLength: runtimeConnectionSettings.activeResponseLength ?? 240,
-                temperature: runtimeConnectionSettings.temperature,
-                tfs: runtimeConnectionSettings.tfs,
-                topA: runtimeConnectionSettings.topA,
-                topK: runtimeConnectionSettings.topK,
-                topP: runtimeConnectionSettings.topP,
-                minP: runtimeConnectionSettings.minP,
-                typical: Int(runtimeConnectionSettings.typicalP),
-                repetitionPenalty: runtimeConnectionSettings.repetitionPenalty,
-                repetitionRange: runtimeConnectionSettings.repetitionRange,
-                repetitionSlope: runtimeConnectionSettings.repetitionSlope,
-                stopSequence: stopSequences,
-                samplerOrder: runtimeConnectionSettings.samplerOrder
-            )
-
-            streamResponse = koboldManager.streamMessage(builder: promptBuilder)
         case .OpenRouter:
             guard let openRouterManager = openRouterManager else {
                 streamResponse = AsyncStream { continuation in
@@ -289,7 +305,7 @@ final class LanguageModelService {
 
             streamResponse = openAICustom.streamMessage(builder: promptBuilder)
         }
-        Task(priority: .medium) {
+        let forwardingTask = Task(priority: .medium) {
             defer { continuation.finish() }
 
             for await response in streamResponse {
@@ -297,6 +313,10 @@ final class LanguageModelService {
                 case .success(let modelResponse):
                     continuation.yield(modelResponse)
                 case .failure(let error):
+                    // A user-initiated stop is not an error; just end the stream.
+                    if Task.isCancelled || Self.isCancellation(error) {
+                        return
+                    }
                     let displayError = AppLLMErrorDisplay.from(
                         error,
                         provider: currentLLMProvider
@@ -312,6 +332,13 @@ final class LanguageModelService {
                 }
             }
         }
+        // When the consumer stops listening (e.g. the user taps Stop), stop forwarding
+        // so the SDK stream is terminated and its network request can be cancelled.
+        continuation.onTermination = { termination in
+            if case .cancelled = termination {
+                forwardingTask.cancel()
+            }
+        }
         return stream
     }
 
@@ -320,12 +347,9 @@ final class LanguageModelService {
         let contextBuilder = await contextManager(for: chatModel)
 
         let connectionType = runtimeConnectionSettings.connectionType
-        // `forceThinking` only applies to Text Completion (KoboldAPI). ChatCompletion
+        // `forceThinking` only applies to KoboldAPI Text Completion. ChatCompletion
         // APIs toggle reasoning via `reasoningEffort` on the request builder instead.
-        let forceThinking =
-            connectionType == .KoboldAPI
-            ? runtimeConnectionSettings.forceThinking
-            : false
+        let forceThinking = runtimeConnectionSettings.forceThinkingEnabled
         // For ChatCompletion, reasoning is enabled by passing `.medium` and disabled by
         // passing `.none`. `disableReasoning` is the user-facing toggle for these APIs.
         let reasoningEffort: OpenRouterReasoningEffort =
@@ -344,40 +368,53 @@ final class LanguageModelService {
         switch runtimeConnectionSettings.connectionType {
         case .KoboldAPI:
 
-            guard let contextPrompt = contextResult?.textCompletion else {
-                fatalError("No Context")
+            if let contextMessages = contextResult?.chatCompletion {
+                serviceResponse = await koboldManager?.sendMessage(
+                    builder: koboldChatRequestBuilder(messages: contextMessages.messages)
+                )
+            } else if let contextPrompt = contextResult?.textCompletion {
+                serviceResponse = await koboldManager?.sendMessage(
+                    builder: koboldTextRequestBuilder(
+                        prompt: contextPrompt.prompt,
+                        memory: contextPrompt.memory
+                    )
+                )
+            } else {
+                return ModelResponse(
+                    role: "assistant",
+                    disconnect: true, 
+                    error: LLMError(
+                        message: "Failed to load context manager", 
+                        provider: .kobold, 
+                        source: .sdk, 
+                        category: .unknown
+                    )
+                )
             }
-
-            let promptBuilder = KoboldRequestBuilder(
-                prompt: contextPrompt.prompt,
-                memory: contextPrompt.memory,
-                maxContextLength: runtimeConnectionSettings.activeContextLength ?? 4096,
-                maxLength: runtimeConnectionSettings.activeResponseLength ?? 240,
-                temperature: runtimeConnectionSettings.temperature,
-                tfs: runtimeConnectionSettings.tfs,
-                topA: runtimeConnectionSettings.topA,
-                topK: runtimeConnectionSettings.topK,
-                topP: runtimeConnectionSettings.topP,
-                minP: runtimeConnectionSettings.minP,
-                typical: Int(runtimeConnectionSettings.typicalP),
-                repetitionPenalty: runtimeConnectionSettings.repetitionPenalty,
-                repetitionRange: runtimeConnectionSettings.repetitionRange,
-                repetitionSlope: runtimeConnectionSettings.repetitionSlope,
-                stopSequence: stopSequences,
-                samplerOrder: runtimeConnectionSettings.samplerOrder,
-            )
-
-            serviceResponse = await koboldManager?.sendMessage(builder: promptBuilder)
         case .OpenRouter:
             guard let contextMessages = contextResult?.chatCompletion else {
-                fatalError("No Context")
+                return ModelResponse(
+                    role: "assistant",
+                    disconnect: true, 
+                    error: LLMError(
+                        message: "Failed to load context manager", 
+                        provider: .openRouter, 
+                        source: .sdk, 
+                        category: .unknown
+                    )
+                )
             }
 
             guard let selectedModel = self.selectedModel else {
                 return ModelResponse(
                     role: "assistant",
-                    text: "Model not selected or available",
-                    disconnect: true
+                    disconnect: true, 
+                    error: LLMError(
+                        message: "No Model Selected", 
+                        provider: .openRouter, 
+                        source: .sdk, 
+                        category: .invalidRequest
+                    )
                 )
             }
 
@@ -399,14 +436,28 @@ final class LanguageModelService {
             serviceResponse = await openRouterManager?.sendMessage(builder: promptBuilder)
         case .OpenAI:
             guard let contextMessages = contextResult?.chatCompletion else {
-                fatalError("No Context")
+                return ModelResponse(
+                    role: "assistant",
+                    disconnect: true, 
+                    error: LLMError(
+                        message: "Failed to load context manager", 
+                        provider: .openAICompatible, 
+                        source: .sdk, 
+                        category: .unknown
+                    )
+                )
             }
 
             guard let selectedModel = runtimeConnectionSettings.activeSelectedModel else {
                 return ModelResponse(
                     role: "assistant",
-                    text: "Model not selected or available",
-                    disconnect: true
+                    disconnect: true, 
+                    error: LLMError(
+                        message: "No Model Selected", 
+                        provider: .openAICompatible, 
+                        source: .sdk, 
+                        category: .invalidRequest
+                    )
                 )
             }
 
@@ -440,12 +491,16 @@ final class LanguageModelService {
             )
             return errorResponse
         default:
-            let errorResponse = ModelResponse(
+            return ModelResponse(
                 role: "assistant",
-                text: "There was an error processing your request. Please try again later.",
-                disconnect: true
+                disconnect: true, 
+                error: LLMError(
+                    message: "There was an error processing your request. Please try again later.", 
+                    provider: .unknown, 
+                    source: .sdk, 
+                    category: .unknown
+                )
             )
-            return errorResponse
         }
     }
 
@@ -469,6 +524,8 @@ final class LanguageModelService {
             || normalizedSettings.openAISettings?.selectedModel
                 != runtimeConnectionSettings.openAISettings?.selectedModel
             || normalizedSettings.connectionType != runtimeConnectionSettings.connectionType
+            || normalizedSettings.activeRequestTimeout
+                != runtimeConnectionSettings.activeRequestTimeout
 
         self.runtimeConnectionSettings = normalizedSettings
         contextBuilder?.syncSettigns(normalizedSettings)
@@ -478,6 +535,38 @@ final class LanguageModelService {
         }
     }
 
+    /// Single source for Kobold sampler settings so text and chat completion
+    /// generate with identical samplers.
+    private func koboldTextRequestBuilder(prompt: String, memory: String?) -> KoboldRequestBuilder {
+        KoboldRequestBuilder(
+            prompt: prompt,
+            memory: memory,
+            maxContextLength: runtimeConnectionSettings.activeContextLength ?? 4096,
+            maxLength: runtimeConnectionSettings.activeResponseLength ?? 240,
+            temperature: runtimeConnectionSettings.temperature,
+            tfs: runtimeConnectionSettings.tfs,
+            topA: runtimeConnectionSettings.topA,
+            topK: runtimeConnectionSettings.topK,
+            topP: runtimeConnectionSettings.topP,
+            minP: runtimeConnectionSettings.minP,
+            typical: Int(runtimeConnectionSettings.typicalP),
+            repetitionPenalty: runtimeConnectionSettings.repetitionPenalty,
+            repetitionRange: runtimeConnectionSettings.repetitionRange,
+            repetitionSlope: runtimeConnectionSettings.repetitionSlope,
+            stopSequence: stopSequences,
+            samplerOrder: runtimeConnectionSettings.samplerOrder
+        )
+    }
+
+    /// Chat completion keeps the text-completion samplers. Memory is already part of
+    /// `messages` as system messages, so no prompt or memory is copied over.
+    private func koboldChatRequestBuilder(messages: [RequestBodyMessages]) -> KoboldChatRequestBuilder {
+        KoboldChatRequestBuilder(
+            messages: messages,
+            samplersFrom: koboldTextRequestBuilder(prompt: "", memory: nil)
+        )
+    }
+
     private var stopSequences: [String] {
         [
             runtimeConnectionSettings.userStopSequence,
@@ -485,6 +574,28 @@ final class LanguageModelService {
             runtimeConnectionSettings.systemStopSequence,
         ]
         .filter { $0.isEmpty == false }
+    }
+
+    /// Asks the backend to stop generating. Client-side cancellation (cancelling the
+    /// consuming task) closes the connection for every provider; KoboldCPP keeps
+    /// generating server-side unless it is explicitly aborted.
+    func abortGeneration() async {
+        guard runtimeConnectionSettings.connectionType == .KoboldAPI,
+            let koboldManager
+        else {
+            return
+        }
+
+        if case .failure(let error) = await koboldManager.abortGeneration() {
+            logAPIError(error)
+        }
+    }
+
+    static func isCancellation(_ error: APIError) -> Bool {
+        if case .llmError(let llmError) = error {
+            return llmError.category == .cancelled || llmError.source == .cancellation
+        }
+        return false
     }
 
     private var currentLLMProvider: LLMProvider {

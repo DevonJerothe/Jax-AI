@@ -55,7 +55,7 @@ struct AppLLMErrorDisplay: Equatable, Sendable {
             return AppLLMErrorDisplay(
                 title: "Timeout",
                 message: "The request timed out.",
-                recoverySuggestion: "Try again, or reduce the response length if the provider is slow.",
+                recoverySuggestion: timeoutRecoverySuggestion,
                 category: .timeout,
                 provider: fallbackProvider
             )
@@ -123,6 +123,11 @@ struct AppLLMErrorDisplay: Equatable, Sendable {
         )
     }
 
+    /// Local backends can take minutes to process a long prompt before the first token,
+    /// so point users at the configurable timeout.
+    private static let timeoutRecoverySuggestion =
+        "The provider took too long to respond. If it needs more time to process long prompts, increase Request Timeout in Connection Settings, or reduce the context or response length."
+
     private static func title(for category: LLMErrorCategory) -> String {
         switch category {
         case .authentication:
@@ -175,7 +180,7 @@ struct AppLLMErrorDisplay: Equatable, Sendable {
         case .cancelled:
             return nil
         case .timeout:
-            return "Try again, or reduce the response length if the provider is slow."
+            return timeoutRecoverySuggestion
         case .unknown:
             return nil
         }

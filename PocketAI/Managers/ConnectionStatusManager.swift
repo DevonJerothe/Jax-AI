@@ -83,6 +83,12 @@ final class ConnectionStatusManager {
         updateSettings(updatedSettings)
     }
 
+    func updateKoboldCompletionMode(_ value: KoboldCompletionMode) {
+        var updatedSettings = connectionSettings
+        updatedSettings.updateKoboldCompletionMode(value)
+        updateSettings(updatedSettings)
+    }
+
     func updateActiveContextLength(_ value: Int?) {
         var updatedSettings = connectionSettings
         updatedSettings.updateActiveContextLength(value)
@@ -98,6 +104,12 @@ final class ConnectionStatusManager {
     func updateActiveResponseLength(_ value: Int?) {
         var updatedSettings = connectionSettings
         updatedSettings.updateActiveResponseLength(value)
+        updateSettings(updatedSettings)
+    }
+
+    func updateActiveRequestTimeout(_ value: Int?) {
+        var updatedSettings = connectionSettings
+        updatedSettings.updateActiveRequestTimeout(value)
         updateSettings(updatedSettings)
     }
 
@@ -127,6 +139,8 @@ final class ConnectionStatusManager {
 
     func connect() async {
         guard let languageModelService else {
+            connectionStatus = .failed
+            footerNote = "No connection service available"
             return
         }
 
@@ -139,6 +153,9 @@ final class ConnectionStatusManager {
 
         let success = await languageModelService.connect()
         guard connectionAttemptID == attemptID else {
+            // A newer connection attempt has superseded this one; the newer
+            // attempt is responsible for setting the final status. Leave the
+            // status untouched so we don't clobber the in-flight attempt.
             return
         }
 

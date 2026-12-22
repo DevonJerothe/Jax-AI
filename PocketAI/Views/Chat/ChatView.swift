@@ -20,6 +20,9 @@ struct ChatView: View {
     @State private var editScrollRequest = 0
     @State private var editScrollMessageID: UUID?
     @FocusState private var isInputFocused: Bool
+    @State private var inputEditorController = EnhancedTextEditorController()
+    /// Attached only while a message is being edited.
+    @State private var messageEditorController = EnhancedTextEditorController()
 
     @State private var scrollViewHelper: UIScrollView?
     @State private var viewportHeight: CGFloat = 0
@@ -89,6 +92,7 @@ struct ChatView: View {
                                     personaName: personaName,
                                     showToolbar: showToolbar,
                                     isOnlyMessage: isOnlyMessage,
+                                    editorController: messageEditorController,
                                     onDelete: { Task { await viewModel.deleteMessage(message) } },
                                     onRegenerate: {
                                         Task { await viewModel.regenerateMessage(message) }
@@ -221,7 +225,8 @@ struct ChatView: View {
                         text: $textPrompt,
                         placeholder: "Send a Message",
                         maxHeight: 120,
-                        minHeight: 44
+                        minHeight: 44,
+                        controller: inputEditorController
                     )
                     .focused($isInputFocused)
                     .padding(.horizontal, 10)
@@ -245,6 +250,16 @@ struct ChatView: View {
                         } label: {
                             Label("Add Note", systemImage: "note.text.badge.plus")
                         }
+
+                        Section("Formatting") {
+                            ForEach(TextFormattingShortcut.allCases, id: \.self) { shortcut in
+                                Button {
+                                    applyFormatting(shortcut)
+                                } label: {
+                                    Label(shortcut.title, systemImage: shortcut.systemImage)
+                                }
+                            }
+                        }
                     } label: {
                         Image(systemName: "plus.circle.fill")
                             .font(.system(size: 26))
@@ -255,23 +270,37 @@ struct ChatView: View {
                     
                     Spacer()
                     
-                    Button {
-                        let promptText = self.textPrompt
-                        self.textPrompt = ""
-                        setAutoScrollEnabled(true)
-                        Task {
-                            await self.viewModel.sendMessage(prompt: promptText)
+                    Group {
+                        if viewModel.isStreaming {
+                            Button {
+                                viewModel.stopGenerating()
+                            } label: {
+                                Image(systemName: "stop.circle.fill")
+                                    .font(.system(size: 26))
+                                    .foregroundColor(appTheme.tintColor.color)
+                            }
+                            .accessibilityLabel("Stop generating")
+                        } else {
+                            Button {
+                                let promptText = self.textPrompt
+                                self.textPrompt = ""
+                                setAutoScrollEnabled(true)
+                                Task {
+                                    await self.viewModel.sendMessage(prompt: promptText)
+                                }
+                            } label: {
+                                Image(systemName: "arrow.up.circle.fill")
+                                    .font(.system(size: 26))
+                                    .foregroundColor(
+                                        viewModel.isConnected
+                                            ? appTheme.tintColor.color : appTheme.secondaryText.color)
+                            }
+                            .disabled(
+                                viewModel.shouldDisableSendMessage(textPrompt: self.textPrompt)
+                            )
+                            .accessibilityLabel("Send message")
                         }
-                    } label: {
-                        Image(systemName: "arrow.up.circle.fill")
-                            .font(.system(size: 26))
-                            .foregroundColor(
-                                viewModel.isConnected
-                                    ? appTheme.tintColor.color : appTheme.secondaryText.color)
                     }
-                    .disabled(
-                        viewModel.shouldDisableSendMessage(textPrompt: self.textPrompt)
-                    )
                     .padding(.bottom, 8)
                     .padding(.trailing, 16)
                 }
@@ -305,6 +334,13 @@ struct ChatView: View {
             UIApplication.shared.endEditing()
             viewModel.isViewActive = false
         }
+    }
+
+    /// Formats the message being edited, or the new message input when none is.
+    private func applyFormatting(_ shortcut: TextFormattingShortcut) {
+        let controller =
+            messageEditorController.isAttached ? messageEditorController : inputEditorController
+        controller.apply(shortcut)
     }
 
     private func requestEditScroll(to messageID: UUID) {

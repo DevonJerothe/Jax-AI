@@ -77,6 +77,13 @@ struct ConnectionSettingsView: View {
         )
     }
 
+    private var koboldCompletionModeBinding: Binding<KoboldCompletionMode> {
+        Binding(
+            get: { connectionManager.connectionSettings.koboldCompletionMode },
+            set: { connectionManager.updateKoboldCompletionMode($0) }
+        )
+    }
+
     private var contextLengthBinding: Binding<Double> {
         Binding(
             get: { Double(connectionManager.connectionSettings.activeContextLength ?? 4096) },
@@ -89,6 +96,18 @@ struct ConnectionSettingsView: View {
             get: { Double(connectionManager.connectionSettings.activeResponseLength ?? 300) },
             set: { connectionManager.updateActiveResponseLength(Int($0)) }
         )
+    }
+
+    private var requestTimeoutBinding: Binding<Double> {
+        Binding(
+            get: { Double(connectionManager.connectionSettings.activeRequestTimeout) },
+            set: { connectionManager.updateActiveRequestTimeout(Int($0)) }
+        )
+    }
+
+    private var requestTimeoutRange: ClosedRange<Double> {
+        let range = ConnectionSettingsModel.requestTimeoutRange
+        return Double(range.lowerBound)...Double(range.upperBound)
     }
 
     private var selectedModelLabel: String {
@@ -142,6 +161,21 @@ struct ConnectionSettingsView: View {
                         step: 60,
                         displayValue: "\(Int(responseLengthBinding.wrappedValue))"
                     )
+
+                    VStack(alignment: .leading, spacing: 8) {
+                        ThemedSliderRow(
+                            title: "Request Timeout",
+                            value: requestTimeoutBinding,
+                            range: requestTimeoutRange,
+                            step: 30,
+                            displayValue: "\(Int(requestTimeoutBinding.wrappedValue))s"
+                        )
+                        Text(
+                            "How long to wait for the provider to send data, including the first token. Increase this for local backends that process long prompts slowly."
+                        )
+                        .font(.caption)
+                        .foregroundStyle(appTheme.secondaryText.color)
+                    }
                 }
 
                 connectionSpecificSections()
@@ -163,6 +197,13 @@ struct ConnectionSettingsView: View {
                         .scaleEffect(0.7)
                     Text("Connecting...")
                         .foregroundColor(appTheme.primaryText.color.opacity(0.8))
+                        .font(.subheadline)
+                } else if connectionManager.connectionStatus == .failed {
+                    Circle()
+                        .fill(appTheme.destructiveAction.color)
+                        .frame(width: 10, height: 10)
+                    Text("Connection Failed")
+                        .foregroundColor(appTheme.destructiveAction.color)
                         .font(.subheadline)
                 } else {
                     Circle()
@@ -295,6 +336,25 @@ struct ConnectionSettingsView: View {
     @ViewBuilder
     private func koboldAPISettingsSections() -> some View {
         SettingsCard("KoboldAPI") {
+            VStack(alignment: .leading, spacing: 8) {
+                Text("Completion API")
+                    .foregroundColor(appTheme.primaryText.color)
+                Picker("Completion API", selection: koboldCompletionModeBinding) {
+                    ForEach(KoboldCompletionMode.allCases, id: \.self) { mode in
+                        Text(mode.title)
+                            .tag(mode)
+                    }
+                }
+                .pickerStyle(.segmented)
+                Text(
+                    koboldCompletionModeBinding.wrappedValue == .text
+                        ? "Sends the chat as one prompt, formatted with your User, Bot, and System sequences."
+                        : "Sends the chat as separate messages, each labeled with its role."
+                )
+                .font(.caption)
+                .foregroundStyle(appTheme.secondaryText.color)
+            }
+
             ThemedTextField(
                 title: "Host",
                 placeholder: "e.g., 127.0.0.1",

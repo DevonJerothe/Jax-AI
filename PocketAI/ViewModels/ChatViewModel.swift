@@ -65,6 +65,10 @@ final class ChatViewModel {
 
     private var lastHapticTriggerAt: Date?
 
+    /// The in-flight generation task, tracked so the user can stop it.
+    private var generationTask: Task<Void, Never>?
+    private var generatingMessageID: UUID?
+
     init(
         chatID: UUID,
         languageModelService: LanguageModelService? = nil,
@@ -355,13 +359,43 @@ final class ChatViewModel {
             return
         }
 
+        let task = Task { [weak self] () -> Void in
+            guard let self else { return }
+            await self.generateNonStreamedResponse(
+                for: messageID,
+                messageIndex: messageIndex,
+                chat: chat,
+                isContinued: isContinued
+            )
+        }
+        generationTask = task
+        generatingMessageID = messageID
+        await task.value
+    }
+
+    private func generateNonStreamedResponse(
+        for messageID: UUID,
+        messageIndex: Int,
+        chat: ChatModel,
+        isContinued: Bool
+    ) async {
+        defer { clearGenerationTask(for: messageID) }
+
         let response = await languageModelService.sendMessage(
             chatModel: chat, continued: isContinued)
+
+        guard Task.isCancelled == false else {
+            await finalizeStoppedGeneration(for: messageID, partialText: "")
+            return
+        }
+
         let responseText =
             response?.text ?? ""
         let settings = connectionManager.connectionSettings
         let sanitizedResponse = ReasoningStreamParser.visibleText(
             from: responseText,
+            stripsUnopenedReasoning: settings.connectionType == .KoboldAPI
+                && settings.usesChatCompletion,
             thinkingStartSequence: settings.thinkingStartSequence,
             thinkingStopSequence: settings.thinkingStopSequence
         )
@@ -388,7 +422,11 @@ final class ChatViewModel {
         isContinued: Bool,
         excludeThinking: Bool
     ) {
-        Task {
+        generationTask?.cancel()
+        generatingMessageID = messageID
+        generationTask = Task {
+            defer { clearGenerationTask(for: messageID) }
+
             let userPersona = ServiceContainer.shared.getPersona
 
             do {
@@ -406,32 +444,51 @@ final class ChatViewModel {
                 originalText: originalText,
                 continuationSeparator: " "
             )
+            let settings = connectionManager.connectionSettings
+            let isKoboldChatCompletion =
+                settings.connectionType == .KoboldAPI && settings.usesChatCompletion
             var reasoningParser = ReasoningStreamParser(
-                startsInsideReasoning: connectionManager.connectionSettings.forceThinking,
-                thinkingStartSequence: connectionManager.connectionSettings.thinkingStartSequence,
-                thinkingStopSequence: connectionManager.connectionSettings.thinkingStopSequence
+                startsInsideReasoning: settings.forceThinkingEnabled,
+                stripsUnopenedReasoning: isKoboldChatCompletion,
+                thinkingStartSequence: settings.thinkingStartSequence,
+                thinkingStopSequence: settings.thinkingStopSequence
             )
-            // KoboldAPI (text completion) embeds reasoning inline via think tags, so we
-            // parse them out of the streamed text. OpenRouter/OpenAI-compatible APIs
-            // surface reasoning as a dedicated field with an `isThinking` flag instead.
-            let connectionType = ServiceContainer.shared.selectedConnectionType
-            let useReasoningParser = connectionType == .KoboldAPI
+            // KoboldAPI embeds reasoning inline via think tags in both text and chat
+            // completion, so we parse them out of the streamed text. KoboldCPP chat
+            // completion may also stream a dedicated reasoning field, which `isThinking`
+            // reports. OpenRouter/OpenAI-compatible APIs only use the dedicated field.
+            let useReasoningParser = settings.connectionType == .KoboldAPI
             let stream = await languageModelService.sendStreamedMessage(
                 chatModel: chat,
                 userPersona: userPersona,
                 continued: isContinued
             )
 
+            var lastVisibleResponse = ""
+            var didReceiveFinal = false
+
             for await response in stream {
+                // Drop anything that arrives after the user tapped Stop.
+                if Task.isCancelled {
+                    break
+                }
+
                 let responseText = response.text ?? ""
                 let rawResponse = rawAccumulator.ingest(responseText)
                 let isFinal = response.streaming == false || response.error != nil
                 let parsedResponse: ReasoningParseResult
                 if useReasoningParser {
-                    parsedResponse =
-                        excludeThinking
+                    // Reasoning-field deltas arrive with no content yet; parsing empty
+                    // text would mark the answer as started before a think tag can arrive.
+                    let inlineResponse =
+                        excludeThinking && (rawResponse.isEmpty == false || isFinal)
                         ? reasoningParser.parse(rawResponse, isFinal: isFinal)
                         : ReasoningParseResult(visibleText: rawResponse, shouldShowThinking: false)
+                    parsedResponse = ReasoningParseResult(
+                        visibleText: inlineResponse.visibleText,
+                        shouldShowThinking: inlineResponse.shouldShowThinking
+                            || (isKoboldChatCompletion && response.isThinking && isFinal == false)
+                    )
                 } else {
                     parsedResponse = ReasoningParseResult(
                         visibleText: rawResponse,
@@ -442,6 +499,10 @@ final class ChatViewModel {
                     parsedResponse.visibleText.isEmpty
                     ? ""
                     : visibleAccumulator.combinedVisibleText(parsedResponse.visibleText)
+                if visibleResponse.isEmpty == false {
+                    lastVisibleResponse = visibleResponse
+                }
+                didReceiveFinal = didReceiveFinal || isFinal
 
                 await applyResponseUpdate(
                     for: messageID,
@@ -453,6 +514,65 @@ final class ChatViewModel {
                     error: response.error
                 )
             }
+
+            // The stream ended without a final response: either the user stopped it or
+            // the connection closed early. Keep the partial text and unblock the UI.
+            if didReceiveFinal == false {
+                await finalizeStoppedGeneration(
+                    for: messageID,
+                    partialText: lastVisibleResponse
+                )
+            }
+        }
+    }
+
+    /// Force-stops the active loading/thinking/streaming response. Any text streamed
+    /// so far is kept and the chat is returned to idle.
+    func stopGenerating() {
+        guard isStreaming else {
+            return
+        }
+
+        Task {
+            await languageModelService.abortGeneration()
+        }
+
+        if let generationTask {
+            generationTask.cancel()
+        } else if let messageID = model?.messages.last(where: { $0.actor == .bot })?.id {
+            // Nothing tracked (e.g. a stale status left over from a previous session);
+            // reset the state directly so the user isn't stuck.
+            Task {
+                await finalizeStoppedGeneration(for: messageID, partialText: "")
+            }
+        } else {
+            try? chatStore.setChatStatus(for: chatID, to: .idle)
+        }
+    }
+
+    private func clearGenerationTask(for messageID: UUID) {
+        guard generatingMessageID == messageID else {
+            return
+        }
+        generationTask = nil
+        generatingMessageID = nil
+    }
+
+    private func finalizeStoppedGeneration(for messageID: UUID, partialText: String) async {
+        await applyResponseUpdate(
+            for: messageID,
+            responseText: partialText,
+            delta: "",
+            disconnect: false,
+            isFinal: true,
+            shouldShowThinking: false,
+            error: nil
+        )
+
+        // `applyResponseUpdate` only touches the chat status when it changed; make sure
+        // the chat is idle even if the message could not be found.
+        if model?.status != .idle {
+            try? chatStore.setChatStatus(for: chatID, to: .idle)
         }
     }
 

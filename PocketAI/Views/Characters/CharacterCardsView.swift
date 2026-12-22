@@ -19,7 +19,7 @@ struct CharacterCardsView: View {
         ZStack {
             ScrollView {
                 LazyVGrid(columns: columns, spacing: 16) {
-                    ForEach(viewModel.characterCards, id: \.self) { card in
+                    ForEach(viewModel.characterCards, id: \.id) { card in
                         CharacterCardPreview(card: card)
                             .onTapGesture {
                                 if startChat {
@@ -57,6 +57,7 @@ struct CharacterCardsView: View {
                     navManager.navigateToLoreBooks(keepCurrentPath: true)
                 } label: {
                     Image(systemName: "book.closed")
+                        .foregroundColor(appTheme.primaryText.color)
                 }
             }
 
@@ -79,6 +80,7 @@ struct CharacterCardsView: View {
                     }
                 } label: {
                     Image(systemName: "plus")
+                        .foregroundColor(appTheme.primaryText.color)
                 }
             }
         }

@@ -35,6 +35,10 @@ struct SamplerSettingsView: View {
         connectionManager.connectionSettings.connectionType == .KoboldAPI
     }
 
+    private var isKoboldTextCompletion: Bool {
+        isKoboldAPI && connectionManager.connectionSettings.usesChatCompletion == false
+    }
+
     private var temperatureBinding: Binding<Double> {
         Binding(
             get: { connectionManager.connectionSettings.temperature },
@@ -225,27 +229,35 @@ struct SamplerSettingsView: View {
                     sequenceField(title: "System Sequence", text: $systemStopSequenceText)
                 }
                 // caption description
-                Text("Include any escape sequences for newlines, tabs, and carriage returns.")
-                    .font(.caption)
-                    .foregroundStyle(appTheme.secondaryText.color)
-                    .padding(.horizontal, 16)
+                Text(
+                    isKoboldTextCompletion
+                        ? "Include any escape sequences for newlines, tabs, and carriage returns."
+                        : "Chat completion sends messages separately, so these sequences are only used to stop generation."
+                )
+                .font(.caption)
+                .foregroundStyle(appTheme.secondaryText.color)
+                .padding(.horizontal, 16)
 
                 SettingsCard("Reasoning") {
                     if isKoboldAPI {
-                        // Text Completion (KoboldAPI): reasoning is inlined via think tags
-                        // and may need to be forced open with an instruct prompt.
+                        // KoboldAPI: reasoning is inlined via think tags in both modes. Only
+                        // text completion can force the tag open with an instruct prefill.
                         sequenceField(
                             title: "Thinking Start Sequence", text: $thinkingStartSequenceText)
                         sequenceField(
                             title: "Thinking Stop Sequence", text: $thinkingStopSequenceText)
-                        ThemedToggleRow(isOn: forceThinkingBinding) {
-                            Text("Force Thinking")
-                                .foregroundColor(appTheme.primaryText.color)
-                        }
 
-                        if forceThinkingBinding.wrappedValue {
-                            sequenceField(
-                                title: "Force Thinking Instruct", text: $forceThinkingInstructText)
+                        if isKoboldTextCompletion {
+                            ThemedToggleRow(isOn: forceThinkingBinding) {
+                                Text("Force Thinking")
+                                    .foregroundColor(appTheme.primaryText.color)
+                            }
+
+                            if forceThinkingBinding.wrappedValue {
+                                sequenceField(
+                                    title: "Force Thinking Instruct",
+                                    text: $forceThinkingInstructText)
+                            }
                         }
                     } else {
                         // ChatCompletion (OpenRouter/OpenAI): reasoning is a dedicated
@@ -284,6 +296,7 @@ struct SamplerSettingsView: View {
                     resetVisibleSettingsToDefaults()
                 } label: {
                     Label("Reset", systemImage: "arrow.counterclockwise")
+                        .foregroundColor(appTheme.primaryText.color)
                 }
             }
         }
