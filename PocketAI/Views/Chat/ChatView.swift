@@ -27,6 +27,12 @@ struct ChatView: View {
     @State private var scrollViewHelper: UIScrollView?
     @State private var viewportHeight: CGFloat = 0
 
+    @State private var messageWindow = ChatMessageWindow()
+    @State private var scrollPositionKeeper = ScrollPositionKeeper()
+    @State private var isUserScrolling = false
+    /// The transcript's height while the oldest shown message is close, otherwise nil.
+    @State private var heightNearTop: CGFloat?
+
     init(chatID: UUID) {
         _viewModel = State(initialValue: ChatViewModel(chatID: chatID))
     }
@@ -76,7 +82,7 @@ struct ChatView: View {
                         )
 
                         VStack {
-                            ForEach(chat.messages, id: \.id) { message in
+                            ForEach(messageWindow.visible(in: chat.messages), id: \.id) { message in
                                 let showToolbar =
                                     chatIsIdle && messageCount > 1 && message.id == lastMessageID
                                     && message.status == .done
@@ -119,8 +125,11 @@ struct ChatView: View {
                                         viewModel.disableWhileEditing = enabled
                                     },
                                     onScrollViewUpdate: {
+                                        // While streaming this runs for every new line, so an
+                                        // animation would be restarted before it could finish.
                                         scrollToBottom(
-                                            proxy: proxy, anchor: "bottomAnchor", delay: 0)
+                                            proxy: proxy, anchor: "bottomAnchor", delay: 0,
+                                            animated: isStreaming == false)
                                     }
                                 )
                                 .equatable()
@@ -130,7 +139,9 @@ struct ChatView: View {
                                 .id(message.id)
                             }
                         }
-                        .id(viewModel.scrollReloadToggle)
+                        .onChange(of: messageCount, initial: true) { _, newCount in
+                            messageWindow.messageCountChanged(to: newCount)
+                        }
                     }
 
                     Color.clear
@@ -145,10 +156,32 @@ struct ChatView: View {
                         .background {
                             ScrollViewHelper { scrollView in
                                 scrollViewHelper = scrollView
+                                scrollPositionKeeper.attach(to: scrollView)
                             }
                         }
                 }
                 .coordinateSpace(name: "chatScroll")
+                .onScrollPhaseChange { _, newPhase in
+                    isUserScrolling = newPhase.isScrolling && newPhase != .animating
+                    if isUserScrolling { showOlderMessagesIfNeeded() }
+                }
+                .onScrollGeometryChange(for: CGFloat?.self) { geo in
+                    // The content height makes this change again after each batch is added.
+                    let distanceFromTop = geo.contentOffset.y + geo.contentInsets.top
+                    return distanceFromTop < geo.containerSize.height * 1.5
+                        ? geo.contentSize.height : nil
+                } action: { _, newHeight in
+                    heightNearTop = newHeight
+                    if isUserScrolling { showOlderMessagesIfNeeded() }
+                }
+                .task(id: heightNearTop) {
+                    // Scrolls the user isn't driving, such as tapping the status bar, have to
+                    // settle first. They would otherwise chase the top as each batch moves it
+                    // further away, loading most of the chat.
+                    try? await Task.sleep(for: .seconds(1))
+                    guard Task.isCancelled == false else { return }
+                    showOlderMessagesIfNeeded()
+                }
                 .scrollIndicators(.hidden)
                 .scrollDismissesKeyboard(.interactively)
                 .simultaneousGesture(
@@ -341,6 +374,17 @@ struct ChatView: View {
         let controller =
             messageEditorController.isAttached ? messageEditorController : inputEditorController
         controller.apply(shortcut)
+    }
+
+    /// Adds a batch of older messages once the reader has scrolled close to the oldest one shown.
+    private func showOlderMessagesIfNeeded() {
+        guard heightNearTop != nil, scrollPositionKeeper.isWaitingForGrowth == false,
+            let total = viewModel.model?.messages.count,
+            messageWindow.hiddenCount(in: total) > 0
+        else { return }
+
+        scrollPositionKeeper.keepPositionForNextGrowth()
+        messageWindow.showOlder(in: total)
     }
 
     private func requestEditScroll(to messageID: UUID) {
