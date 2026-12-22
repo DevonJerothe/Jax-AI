@@ -21,6 +21,8 @@ struct ChatView: View {
     @State private var editScrollMessageID: UUID?
     @FocusState private var isInputFocused: Bool
     @State private var inputEditorController = EnhancedTextEditorController()
+    /// Attached only while a message is being edited.
+    @State private var messageEditorController = EnhancedTextEditorController()
 
     @State private var scrollViewHelper: UIScrollView?
     @State private var viewportHeight: CGFloat = 0
@@ -90,6 +92,7 @@ struct ChatView: View {
                                     personaName: personaName,
                                     showToolbar: showToolbar,
                                     isOnlyMessage: isOnlyMessage,
+                                    editorController: messageEditorController,
                                     onDelete: { Task { await viewModel.deleteMessage(message) } },
                                     onRegenerate: {
                                         Task { await viewModel.regenerateMessage(message) }
@@ -251,7 +254,7 @@ struct ChatView: View {
                         Section("Formatting") {
                             ForEach(TextFormattingShortcut.allCases, id: \.self) { shortcut in
                                 Button {
-                                    inputEditorController.apply(shortcut)
+                                    applyFormatting(shortcut)
                                 } label: {
                                     Label(shortcut.title, systemImage: shortcut.systemImage)
                                 }
@@ -331,6 +334,13 @@ struct ChatView: View {
             UIApplication.shared.endEditing()
             viewModel.isViewActive = false
         }
+    }
+
+    /// Formats the message being edited, or the new message input when none is.
+    private func applyFormatting(_ shortcut: TextFormattingShortcut) {
+        let controller =
+            messageEditorController.isAttached ? messageEditorController : inputEditorController
+        controller.apply(shortcut)
     }
 
     private func requestEditScroll(to messageID: UUID) {

@@ -21,6 +21,7 @@ struct ChatBubbleView: View {
     let personaName: String
     let showToolbar: Bool
     let isOnlyMessage: Bool
+    let editorController: EnhancedTextEditorController
 
     let onDelete: () -> Void
     let onRegenerate: () -> Void
@@ -383,7 +384,8 @@ struct ChatBubbleView: View {
             placeholder: "",
             maxHeight: editorMaxHeight,
             minHeight: editorMinHeight,
-            textColor: UIColor(appTheme.primaryText.color)
+            textColor: UIColor(appTheme.primaryText.color),
+            controller: editorController
         )
         .padding(.vertical, 2)
         .background(appTheme.secondaryBackgroundColor.color.opacity(0.35))
