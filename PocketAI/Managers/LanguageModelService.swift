@@ -581,24 +581,13 @@ final class LanguageModelService {
     /// generating server-side unless it is explicitly aborted.
     func abortGeneration() async {
         guard runtimeConnectionSettings.connectionType == .KoboldAPI,
-            let host = runtimeConnectionSettings.activeHost,
-            let port = runtimeConnectionSettings.activePort,
-            let url = URL(string: "http://\(host):\(port)/api/extra/abort")
+            let koboldManager
         else {
             return
         }
 
-        // TODO: Replace with `koboldManager?.abortGeneration()` once the app depends on a
-        // SwiftLLMSDK release that includes it (branch `jax39-stream-cancellation`).
-        var request = URLRequest(url: url, timeoutInterval: 10)
-        request.httpMethod = "POST"
-        request.setValue("application/json", forHTTPHeaderField: "Content-Type")
-        request.httpBody = Data("{}".utf8)
-
-        do {
-            _ = try await URLSession.shared.data(for: request)
-        } catch {
-            print("Failed to abort Kobold generation: \(error)")
+        if case .failure(let error) = await koboldManager.abortGeneration() {
+            logAPIError(error)
         }
     }
 
