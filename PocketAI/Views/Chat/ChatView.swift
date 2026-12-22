@@ -267,23 +267,37 @@ struct ChatView: View {
                     
                     Spacer()
                     
-                    Button {
-                        let promptText = self.textPrompt
-                        self.textPrompt = ""
-                        setAutoScrollEnabled(true)
-                        Task {
-                            await self.viewModel.sendMessage(prompt: promptText)
+                    Group {
+                        if viewModel.isStreaming {
+                            Button {
+                                viewModel.stopGenerating()
+                            } label: {
+                                Image(systemName: "stop.circle.fill")
+                                    .font(.system(size: 26))
+                                    .foregroundColor(appTheme.tintColor.color)
+                            }
+                            .accessibilityLabel("Stop generating")
+                        } else {
+                            Button {
+                                let promptText = self.textPrompt
+                                self.textPrompt = ""
+                                setAutoScrollEnabled(true)
+                                Task {
+                                    await self.viewModel.sendMessage(prompt: promptText)
+                                }
+                            } label: {
+                                Image(systemName: "arrow.up.circle.fill")
+                                    .font(.system(size: 26))
+                                    .foregroundColor(
+                                        viewModel.isConnected
+                                            ? appTheme.tintColor.color : appTheme.secondaryText.color)
+                            }
+                            .disabled(
+                                viewModel.shouldDisableSendMessage(textPrompt: self.textPrompt)
+                            )
+                            .accessibilityLabel("Send message")
                         }
-                    } label: {
-                        Image(systemName: "arrow.up.circle.fill")
-                            .font(.system(size: 26))
-                            .foregroundColor(
-                                viewModel.isConnected
-                                    ? appTheme.tintColor.color : appTheme.secondaryText.color)
                     }
-                    .disabled(
-                        viewModel.shouldDisableSendMessage(textPrompt: self.textPrompt)
-                    )
                     .padding(.bottom, 8)
                     .padding(.trailing, 16)
                 }

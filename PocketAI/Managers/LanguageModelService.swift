@@ -21,6 +21,11 @@ final class LanguageModelService {
     var availableOpenAIModels: [OpenAIModel] = []
     var maxContextLength: Int = 26000
 
+    /// Session for API requests. Its request timeout tracks the connection's configured
+    /// timeout so a long prompt-processing phase isn't cut off by the session default.
+    @ObservationIgnored private var requestSession: URLSession?
+    @ObservationIgnored private var requestSessionTimeout: TimeInterval?
+
     init(initialConnectionSettings: ConnectionSettingsModel) {
         var normalizedSettings = initialConnectionSettings
         normalizedSettings.ensureNonEmptySequences()
@@ -29,15 +34,38 @@ final class LanguageModelService {
         setupManagers()
     }
 
+    /// Returns a session whose per-request (idle) timeout matches `timeout`, reusing the
+    /// current one when unchanged. Replaced sessions finish in-flight tasks before invalidating.
+    private func session(forTimeout timeout: TimeInterval) -> URLSession {
+        if let requestSession, requestSessionTimeout == timeout {
+            return requestSession
+        }
+
+        let configuration = URLSessionConfiguration.default
+        configuration.timeoutIntervalForRequest = timeout
+        let session = URLSession(configuration: configuration)
+
+        requestSession?.finishTasksAndInvalidate()
+        requestSession = session
+        requestSessionTimeout = timeout
+        return session
+    }
+
     private func setupManagers() {
+        // Applies to generation (streaming and non-streaming) and is the longest gap allowed
+        // without data, which includes the wait for the first token.
+        let timeout = TimeInterval(runtimeConnectionSettings.activeRequestTimeout)
+        let urlSession = session(forTimeout: timeout)
+
         if let host = runtimeConnectionSettings.activeHost,
             let port = runtimeConnectionSettings.activePort
         {
             self.koboldManager = .init(
                 forService: KoboldAPI(
-                    urlSession: URLSession.shared,
+                    urlSession: urlSession,
                     host: host,
-                    port: port
+                    port: port,
+                    timeoutInterval: timeout
                 )
             )
         } else {
@@ -47,7 +75,8 @@ final class LanguageModelService {
         let openAISettings = runtimeConnectionSettings.openAISettings
         self.openAICustom = .init(
             forService: OpenAPI(
-                urlSession: URLSession.shared,
+                urlSession: urlSession,
+                timeoutInterval: timeout,
                 baseURL: openAISettings?.baseURL ?? "",
                 selectedModel: openAISettings?.selectedModel ?? "",
                 apiKey: openAISettings?.apiKey
@@ -56,7 +85,8 @@ final class LanguageModelService {
 
         self.openRouterManager = .init(
             forService: OpenRouterAPI(
-                urlSession: URLSession.shared,
+                urlSession: urlSession,
+                timeoutInterval: timeout,
                 selectedModel: runtimeConnectionSettings.openRouterSettings?.selectedModel,
                 apiKey: runtimeConnectionSettings.openRouterSettings?.apiKey
             )
@@ -275,7 +305,7 @@ final class LanguageModelService {
 
             streamResponse = openAICustom.streamMessage(builder: promptBuilder)
         }
-        Task(priority: .medium) {
+        let forwardingTask = Task(priority: .medium) {
             defer { continuation.finish() }
 
             for await response in streamResponse {
@@ -283,6 +313,10 @@ final class LanguageModelService {
                 case .success(let modelResponse):
                     continuation.yield(modelResponse)
                 case .failure(let error):
+                    // A user-initiated stop is not an error; just end the stream.
+                    if Task.isCancelled || Self.isCancellation(error) {
+                        return
+                    }
                     let displayError = AppLLMErrorDisplay.from(
                         error,
                         provider: currentLLMProvider
@@ -296,6 +330,13 @@ final class LanguageModelService {
                     continuation.yield(errorResponse)
                     return
                 }
+            }
+        }
+        // When the consumer stops listening (e.g. the user taps Stop), stop forwarding
+        // so the SDK stream is terminated and its network request can be cancelled.
+        continuation.onTermination = { termination in
+            if case .cancelled = termination {
+                forwardingTask.cancel()
             }
         }
         return stream
@@ -483,6 +524,8 @@ final class LanguageModelService {
             || normalizedSettings.openAISettings?.selectedModel
                 != runtimeConnectionSettings.openAISettings?.selectedModel
             || normalizedSettings.connectionType != runtimeConnectionSettings.connectionType
+            || normalizedSettings.activeRequestTimeout
+                != runtimeConnectionSettings.activeRequestTimeout
 
         self.runtimeConnectionSettings = normalizedSettings
         contextBuilder?.syncSettigns(normalizedSettings)
@@ -531,6 +574,39 @@ final class LanguageModelService {
             runtimeConnectionSettings.systemStopSequence,
         ]
         .filter { $0.isEmpty == false }
+    }
+
+    /// Asks the backend to stop generating. Client-side cancellation (cancelling the
+    /// consuming task) closes the connection for every provider; KoboldCPP keeps
+    /// generating server-side unless it is explicitly aborted.
+    func abortGeneration() async {
+        guard runtimeConnectionSettings.connectionType == .KoboldAPI,
+            let host = runtimeConnectionSettings.activeHost,
+            let port = runtimeConnectionSettings.activePort,
+            let url = URL(string: "http://\(host):\(port)/api/extra/abort")
+        else {
+            return
+        }
+
+        // TODO: Replace with `koboldManager?.abortGeneration()` once the app depends on a
+        // SwiftLLMSDK release that includes it (branch `jax39-stream-cancellation`).
+        var request = URLRequest(url: url, timeoutInterval: 10)
+        request.httpMethod = "POST"
+        request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        request.httpBody = Data("{}".utf8)
+
+        do {
+            _ = try await URLSession.shared.data(for: request)
+        } catch {
+            print("Failed to abort Kobold generation: \(error)")
+        }
+    }
+
+    static func isCancellation(_ error: APIError) -> Bool {
+        if case .llmError(let llmError) = error {
+            return llmError.category == .cancelled || llmError.source == .cancellation
+        }
+        return false
     }
 
     private var currentLLMProvider: LLMProvider {
