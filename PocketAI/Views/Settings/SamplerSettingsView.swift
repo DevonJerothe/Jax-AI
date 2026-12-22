@@ -232,7 +232,7 @@ struct SamplerSettingsView: View {
                 Text(
                     isKoboldTextCompletion
                         ? "Include any escape sequences for newlines, tabs, and carriage returns."
-                        : "Chat completion formats messages with the model's chat template. These sequences are only used to stop generation."
+                        : "Chat completion sends messages separately, so these sequences are only used to stop generation."
                 )
                 .font(.caption)
                 .foregroundStyle(appTheme.secondaryText.color)
