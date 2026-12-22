@@ -85,8 +85,8 @@
       "kind" : "remoteSourceControl",
       "location" : "https://github.com/DevonJerothe/SwiftLLMSDK",
       "state" : {
-        "revision" : "9eb91dac1a19fee07c4edabc0f57ff47b06c96a8",
-        "version" : "1.6.0"
+        "revision" : "d4dd9e62b45a3f5da23c896ab10d59a9774530ff",
+        "version" : "1.7.0"
       }
     },
     {

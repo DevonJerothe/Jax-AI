@@ -47,6 +47,31 @@ struct PocketAITests {
         #expect(settings.forceThinkingEnabled == false)
     }
 
+    @Test func requestTimeoutDefaultsForSettingsSavedBeforeTheOptionExisted() throws {
+        let json = #"{"connectionType":"KoboldAPI","koboldCPPSettings":{"host":"127.0.0.1","port":5001}}"#
+        let settings = try JSONDecoder().decode(ConnectionSettingsModel.self, from: Data(json.utf8))
+
+        #expect(settings.activeRequestTimeout == ConnectionSettingsModel.defaultRequestTimeout)
+    }
+
+    @Test func requestTimeoutIsSavedPerConnectionAndClamped() {
+        var settings = ConnectionSettingsModel(connectionType: .KoboldAPI)
+        settings.updateActiveRequestTimeout(600)
+        #expect(settings.activeRequestTimeout == 600)
+
+        settings.connectionType = .OpenRouter
+        #expect(settings.activeRequestTimeout == ConnectionSettingsModel.defaultRequestTimeout)
+        settings.updateActiveRequestTimeout(5)
+        #expect(settings.activeRequestTimeout == ConnectionSettingsModel.requestTimeoutRange.lowerBound)
+
+        settings.connectionType = .OpenAI
+        settings.updateActiveRequestTimeout(10_000)
+        #expect(settings.activeRequestTimeout == ConnectionSettingsModel.requestTimeoutRange.upperBound)
+
+        settings.connectionType = .KoboldAPI
+        #expect(settings.activeRequestTimeout == 600)
+    }
+
     @Test func reasoningParserStripsReasoningOpenedByChatTemplate() {
         var parser = ReasoningStreamParser(stripsUnopenedReasoning: true)
 
@@ -194,4 +219,48 @@ struct InitialMessageGreetingTests {
         #expect(message.generationPosition == nil)
     }
 
+}
+
+struct TextFormattingShortcutTests {
+
+    @Test func insertsEmptyPairAndPlacesCaretBetween() {
+        let result = TextFormattingShortcut.dialogue.apply(
+            to: "Hello ", selectedRange: NSRange(location: 6, length: 0))
+        #expect(result.text == "Hello \"\"")
+        #expect(result.selectedRange == NSRange(location: 7, length: 0))
+    }
+
+    @Test func insertsAtCaretInMiddleOfText() {
+        let result = TextFormattingShortcut.action.apply(
+            to: "ab", selectedRange: NSRange(location: 1, length: 0))
+        #expect(result.text == "a**b")
+        #expect(result.selectedRange == NSRange(location: 2, length: 0))
+    }
+
+    @Test func wrapsSelectionAndPlacesCaretAfterClosingDelimiter() {
+        let result = TextFormattingShortcut.action.apply(
+            to: "She waves hello", selectedRange: NSRange(location: 4, length: 5))
+        #expect(result.text == "She *waves* hello")
+        #expect(result.selectedRange == NSRange(location: 11, length: 0))
+    }
+
+    @Test func handlesEmptyTextAndOutOfBoundsRange() {
+        let empty = TextFormattingShortcut.dialogue.apply(
+            to: "", selectedRange: NSRange(location: 0, length: 0))
+        #expect(empty.text == "\"\"")
+        #expect(empty.selectedRange == NSRange(location: 1, length: 0))
+
+        let clamped = TextFormattingShortcut.action.apply(
+            to: "hi", selectedRange: NSRange(location: 10, length: 3))
+        #expect(clamped.text == "hi**")
+        #expect(clamped.selectedRange == NSRange(location: 3, length: 0))
+    }
+
+    @Test func usesUTF16OffsetsForEmoji() {
+        // "👋" is 2 UTF-16 units, matching UITextView.selectedRange semantics.
+        let result = TextFormattingShortcut.dialogue.apply(
+            to: "👋hi", selectedRange: NSRange(location: 2, length: 2))
+        #expect(result.text == "👋\"hi\"")
+        #expect(result.selectedRange == NSRange(location: 6, length: 0))
+    }
 }

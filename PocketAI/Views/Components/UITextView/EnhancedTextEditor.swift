@@ -23,6 +23,7 @@ struct RepresentableTextView: UIViewRepresentable {
     var textColor: UIColor = .label  // Allow text color customization
 
     @Binding var calculatedHeight: CGFloat  // To report height back to SwiftUI
+    var controller: EnhancedTextEditorController? = nil
 
     // MARK: - UIViewRepresentable Methods
 
@@ -62,10 +63,22 @@ struct RepresentableTextView: UIViewRepresentable {
         // unless conflicts arise with other custom gestures.
         textView.addGestureRecognizer(swipeUpGesture)
 
+        attachController(to: textView, coordinator: context.coordinator)
+
         return textView
     }
 
+    private func attachController(to textView: UITextView, coordinator: Coordinator) {
+        guard let controller, controller.textView !== textView else { return }
+        controller.attach(textView) { [weak coordinator] textView in
+            coordinator?.textViewDidChange(textView)
+        }
+    }
+
     func updateUIView(_ uiView: UITextView, context: Context) {
+        context.coordinator.parent = self
+        attachController(to: uiView, coordinator: context.coordinator)
+
         if uiView.text != self.text {
             let cursorLocation = uiView.selectedRange  // Store cursor position
             uiView.text = self.text
@@ -247,6 +260,7 @@ struct EnhancedTextEditor: View {
     var textColor: UIColor = .label
     var placeholderColor: UIColor = .placeholderText
     var backgroundColor: Color = Color(.clear)  // Background for the frame
+    var controller: EnhancedTextEditorController?
 
     @State private var calculatedHeight: CGFloat
 
@@ -257,7 +271,8 @@ struct EnhancedTextEditor: View {
         font: UIFont = UIFont.preferredFont(forTextStyle: .body),
         textColor: UIColor = .label,
         placeholderColor: UIColor = .placeholderText,
-        backgroundColor: Color = Color(.clear)
+        backgroundColor: Color = Color(.clear),
+        controller: EnhancedTextEditorController? = nil
     ) {
         self._text = text
         self.placeholder = placeholder
@@ -267,6 +282,7 @@ struct EnhancedTextEditor: View {
         self.textColor = textColor
         self.placeholderColor = placeholderColor
         self.backgroundColor = backgroundColor
+        self.controller = controller
         self._calculatedHeight = State(initialValue: minHeight)  // Use minHeight for initial state
     }
 
@@ -278,7 +294,8 @@ struct EnhancedTextEditor: View {
             maxHeight: maxHeight,
             font: font,
             textColor: textColor,
-            calculatedHeight: $calculatedHeight
+            calculatedHeight: $calculatedHeight,
+            controller: controller
         )
         .frame(height: editorHeight, alignment: .topLeading)
         .overlay(
